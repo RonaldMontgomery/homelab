@@ -1,0 +1,18 @@
+[
+  { "op": "add", "path": "/http_request/allowed_domains", "value": ["gatus", "shiori"] },
+  { "op": "add", "path": "/http_request/allowed_private_hosts", "value": ["gatus", "shiori"] },
+
+  { "op": "add", "path": "/browser/enabled", "value": false },
+
+  { "op": "add", "path": "/risk_profiles/locked_down/allowed_commands", "value": [] },
+  { "op": "add", "path": "/risk_profiles/locked_down/excluded_tools", "value": ["shell", "file_write", "browser", "browser_open"] },
+  { "op": "add", "path": "/risk_profiles/locked_down/auto_approve", "value": ["file_read", "memory_recall", "web_search_tool", "web_fetch", "calculator", "glob_search", "content_search", "image_info", "weather", "tool_search", "http_request"] },
+
+  { "op": "add", "path": "/runtime_profiles/unbounded/max_tool_iterations", "value": 15 },
+  { "op": "add", "path": "/runtime_profiles/unbounded/max_actions_per_hour", "value": 120 },
+  { "op": "add", "path": "/runtime_profiles/unbounded/agentic_timeout_secs", "value": 300 },
+  { "op": "add", "path": "/runtime_profiles/unbounded/max_delegation_depth", "value": 0 },
+
+  { "op": "add", "path": "/gateway/host", "value": "0.0.0.0" },
+  { "op": "add", "path": "/gateway/allow_public_bind", "value": true }
+]

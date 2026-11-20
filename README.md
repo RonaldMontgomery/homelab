@@ -1,0 +1,635 @@
+# Homelab
+
+A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking, monitoring, uptime alerts, an RSS reader, a bookmark archive and an AI assistant on Telegram. Based on [What I run on my $10 USD OpenStick homelab](https://blog.bosscher.ch/posts/openstick/), adapted for Windows and Tailscale.
+
+## Contents
+
+- [What's included](#whats-included)
+- [Folder layout](#folder-layout)
+- [Prerequisites](#prerequisites)
+- [First-time setup](#first-time-setup)
+- [Configure each app](#configure-each-app)
+- [Telegram notifications](#telegram-notifications)
+- [Tailscale: reach everything and use AdGuard from anywhere](#tailscale-reach-everything-and-use-adguard-from-anywhere)
+- [AI assistant (Zeroclaw)](#ai-assistant-zeroclaw)
+- [Day-to-day use](#day-to-day-use)
+- [Saving changes to GitHub](#saving-changes-to-github)
+- [Backups](#backups)
+- [Troubleshooting](#troubleshooting)
+- [Reference](#reference)
+
+---
+
+## What's included
+
+| App | What it does | Address |
+|---|---|---|
+| **AdGuard Home** | Blocks ads, trackers and malware sites through DNS for every device that uses it | `localhost:8053` (first-time setup at `localhost:3000`) |
+| **Beszel** | Graphs CPU, memory, disk and network over time, and sends alerts | `localhost:8090` |
+| **Beszel agent (container)** | Collects per-container stats for Beszel | no page |
+| **Beszel agent (Windows)** | Collects stats for the Windows PC itself; installed outside Docker | no page |
+| **Dozzle** | Shows live logs of every container | `localhost:8080` |
+| **Gatus** | Checks that each service is up, shows a status page and sends Telegram alerts | `localhost:8081` |
+| **Fusion** | RSS reader | `localhost:8082` |
+| **Shiori** | Bookmark manager that saves a copy of each page | `localhost:8083` |
+| **Diun** | Sends a Telegram message when a container has an update | no page |
+| **Zeroclaw** | AI assistant on Telegram: saves links to Shiori, sends a 7 am homelab summary, answers questions | Telegram (dashboard at `localhost:42617`) |
+
+Gatus also watches **Jellyfin**, which runs on Windows itself, not in Docker.
+
+## Folder layout
+
+```
+C:\repos\homelab\
+├── docker-compose.yml   # defines all the containers
+├── .env.example         # template for your secrets (committed)
+├── .env                 # your real secrets (NOT committed)
+├── .gitignore           # keeps .env and data\ out of Git
+├── README.md            # this file
+├── zeroclaw-hardening.json  # Zeroclaw security settings (applied once)
+├── gatus\
+│   └── config.yaml      # Gatus checks and alert settings
+└── data\                # created automatically; all app data (NOT committed)
+```
+
+> **Never commit `.env` or `data\`.** `.gitignore` already excludes them.
+
+## Prerequisites
+
+- Windows 10 or 11
+- **Docker Desktop**, installed and showing **Engine running**
+  - In **Settings → General**, turn on **Start Docker Desktop when you sign in**
+- **Telegram**, for alerts
+- **Tailscale**, optional but recommended, for access from anywhere
+- **Git** and the **GitHub CLI**, for saving the setup to GitHub:
+  ```powershell
+  winget install -e --id Git.Git
+  winget install -e --id GitHub.cli
+  ```
+
+Check that Docker works:
+
+```powershell
+docker version
+```
+
+You should see both a **Client** and a **Server** section.
+
+---
+
+## First-time setup
+
+### 1. Get the files
+
+Clone this repository:
+
+```powershell
+gh repo clone <your-github-username>/homelab C:\repos\homelab
+cd C:\repos\homelab
+```
+
+Or copy the files into `C:\repos\homelab` by hand.
+
+### 2. Create your `.env`
+
+```powershell
+copy .env.example .env
+notepad .env
+```
+
+Fill in what you have. Lines can stay blank until you reach the step that needs them.
+
+| Variable | What it's for | Where to get it |
+|---|---|---|
+| `TZ` | Your time zone | e.g. `America/Denver` |
+| `BESZEL_AGENT_KEY` | Lets the container agent talk to Beszel | Beszel → **Add system** (step 4) |
+| `FUSION_PASSWORD` | Login password for Fusion | Choose your own |
+| `TELEGRAM_BOT_TOKEN` | Bot used by Diun and Gatus | @BotFather ([Telegram notifications](#telegram-notifications)) |
+| `TELEGRAM_CHAT_ID` | Where the bot sends messages | `getUpdates` page ([Telegram notifications](#telegram-notifications)) |
+
+Use no quotes and no spaces around `=`.
+
+### 3. Start the stack
+
+Until the Telegram settings in `.env` are filled in, start everything except Diun:
+
+```powershell
+docker compose up -d adguard beszel beszel-agent dozzle gatus fusion shiori
+```
+
+Once Telegram is set up, start everything:
+
+```powershell
+docker compose up -d
+```
+
+The first run downloads every app and takes a few minutes. If Windows Firewall asks, click **Allow**.
+
+### 4. Configure each app
+
+See [Configure each app](#configure-each-app) below.
+
+---
+
+## Configure each app
+
+### AdGuard Home
+
+**First-time wizard**
+
+Open `localhost:3000` and follow the wizard. When it asks for the **web interface port**, choose **80**. The dashboard is then at `localhost:8053`.
+
+**Recommended settings**
+
+| Where | Setting | Value | Why |
+|---|---|---|---|
+| Settings → DNS settings | **Rate limit** | `0` | **Important on Docker Desktop.** AdGuard often sees every device as the same address, so the default limit throttles your whole network. |
+| Settings → DNS settings | **Upstream DNS servers** | `https://dns.quad9.net/dns-query` and `https://cloudflare-dns.com/dns-query`, one per line | Encrypted lookups |
+| Settings → DNS settings | Upstream mode | **Parallel requests** | Uses whichever server answers first |
+| Settings → DNS settings | **Fallback DNS servers** | `9.9.9.9` and `1.1.1.1` | Used if the encrypted upstreams fail |
+| Settings → DNS settings | **Enable DNSSEC** | On | Checks that DNS answers haven't been tampered with |
+| Settings → DNS settings | **Optimistic caching** | On | Answers repeat lookups instantly |
+| Settings → General settings | Query log retention | 7 days | Privacy |
+| Settings → General settings | Browsing security | On | Blocks known phishing and malware sites |
+
+Click **Test upstreams**, then **Save**.
+
+**Blocklists**
+
+Go to **Filters → DNS blocklists → Add blocklist → Choose from the list**. Keep the default AdGuard filter and add one or two of:
+
+- **HaGeZi's Multi Normal**, or **Pro** for stricter blocking
+- **OISD Big**
+
+More lists don't block much more, because they overlap heavily. They do add to what breaks.
+
+**When a site or app breaks**
+
+Open the **Query log**, find the blocked domain (shown in red) and click **Unblock**.
+
+> Because of Docker Desktop's networking, **Top clients** may show only one client. That's expected.
+
+### Beszel
+
+1. Open `localhost:8090` and create your admin account.
+
+2. **Add the Docker system** (per-container stats):
+   1. Click **Add system** and choose the **Docker** tab.
+   2. Name: `Docker`. Host / IP: `beszel-agent`. Port: `45876`.
+   3. Copy the **Public Key** into `BESZEL_AGENT_KEY` in `.env`.
+   4. Click **Add System**, then run `docker compose up -d`.
+
+   This agent sees Docker's virtual machine, not Windows. Use it for per-container graphs.
+
+3. **Add the Windows PC** (real CPU, memory, disk and network):
+   1. Click **Add system** and choose the **Binary** tab.
+   2. Name: `Windows PC`. Host / IP: `host.docker.internal`. Port: `45876`.
+   3. Click the **arrow next to "Copy Linux command"** and choose the **Windows** command.
+   4. Open **PowerShell as Administrator**, paste the command and run it. It installs the agent as a Windows service. Allow it through the firewall if asked.
+   5. Click **Add System**.
+
+4. **Telegram alerts** (after [Telegram notifications](#telegram-notifications)):
+   1. Go to **Settings → Notifications** and add:
+      ```
+      telegram://<BOT_TOKEN>@telegram?chats=<CHAT_ID>
+      ```
+   2. Click the test button.
+   3. Click the **bell icon** on each system to choose alerts, such as status, CPU, memory or disk.
+
+### Shiori
+
+Open `localhost:8083` and log in with `shiori` / `gopher`. **Change the password immediately.**
+
+### Fusion, Dozzle, Gatus
+
+These need no setup.
+
+- **Fusion** (`localhost:8082`): log in with `FUSION_PASSWORD` from `.env`.
+- **Dozzle** (`localhost:8080`): click any container to see its logs.
+- **Gatus** (`localhost:8081`): a status page for everything in `gatus\config.yaml`.
+
+---
+
+## Telegram notifications
+
+One bot handles Diun, Gatus and Beszel.
+
+### 1. Create the bot
+
+1. In Telegram, open **@BotFather** (it has the blue checkmark) and send `/newbot`.
+2. Choose a display name, e.g. `Homelab Alerts`.
+3. Choose a username ending in `bot`, e.g. `myname_homelab_bot`.
+4. Copy the **token**. It looks like `123456789:AAHk3x...`. **Keep it private.**
+
+### 2. Start a chat with the bot
+
+Open the link BotFather gave you, press **Start** and send any message. The bot can't message you until you do.
+
+### 3. Find your chat ID
+
+Open this in a browser, with your token in place of `<TOKEN>`:
+
+```
+https://api.telegram.org/bot<TOKEN>/getUpdates
+```
+
+Find `"chat":{"id":` followed by a number. That number is your chat ID. If the page shows `"result":[]`, message the bot again and refresh.
+
+### 4. Add both to `.env`
+
+```
+TELEGRAM_BOT_TOKEN=123456789:AAHk3x...
+TELEGRAM_CHAT_ID=987654321
+```
+
+Then run:
+
+```powershell
+docker compose up -d
+```
+
+### 5. Test
+
+**Diun:**
+
+```powershell
+docker exec diun diun notif test
+```
+
+**Gatus:** stop a service on purpose and wait about 3 minutes for a "down" message:
+
+```powershell
+docker stop fusion
+```
+
+Then start it again. A "resolved" message follows a couple of minutes later.
+
+```powershell
+docker start fusion
+```
+
+### How the alerts behave
+
+- **Gatus** alerts after **3 failed checks in a row** (about 3 minutes). It sends a "resolved" message after 2 good checks. These settings live in `gatus\config.yaml` under `alerting.telegram.default-alert`.
+- **Diun** checks for updates every 6 hours. It stays quiet on its first check and only messages you when a newer version comes out. It doesn't install updates (see [Updating apps](#updating-apps)).
+- Gatus runs on the PC it watches. **If the whole PC or Docker is down, no alert is sent.**
+
+---
+
+## Tailscale: reach everything and use AdGuard from anywhere
+
+With Tailscale on this PC, any device signed in to your tailnet can open the apps at `http://<pc-name>:<port>` or `http://100.x.x.x:<port>`. No ports are opened to the internet.
+
+### Use AdGuard as DNS for all your devices
+
+**1. Find the PC's Tailscale IP.** Run this in PowerShell, or click the Tailscale tray icon. The address starts with `100.`.
+
+```powershell
+tailscale ip -4
+```
+
+**2. Allow DNS from your tailnet through Windows Firewall.** Run in PowerShell as Administrator:
+
+```powershell
+New-NetFirewallRule -DisplayName "AdGuard DNS (Tailscale)" -Direction Inbound -Protocol UDP -LocalPort 53 -RemoteAddress 100.64.0.0/10 -Action Allow
+New-NetFirewallRule -DisplayName "AdGuard DNS TCP (Tailscale)" -Direction Inbound -Protocol TCP -LocalPort 53 -RemoteAddress 100.64.0.0/10 -Action Allow
+```
+
+These rules only allow Tailscale devices, not your home network or the internet.
+
+**3. Test from another device on your tailnet.** You should get IP addresses back. `Server: UnKnown` is normal.
+
+```powershell
+nslookup example.com 100.x.x.x
+```
+
+**4. Turn it on in the Tailscale admin console.**
+1. Open the **DNS** page.
+2. Under **Nameservers**, choose **Add nameserver → Custom** and enter the PC's `100.x.x.x` address.
+3. Turn on **Override DNS servers**. Without it, devices ignore AdGuard and use their own DNS.
+4. **Don't** add a second public nameserver. Some lookups would skip AdGuard and ads would slip through.
+
+**5. Stop this PC from using Tailscale DNS.** This is important. The PC that runs AdGuard must not depend on it: at startup Docker isn't running yet, so the PC would have no DNS and Docker Desktop may not start properly.
+
+```powershell
+tailscale set --accept-dns=false
+```
+
+Or right-click the tray icon and uncheck **Use Tailscale DNS settings**.
+
+**6. Disable key expiry for this PC.**
+1. Go to **login.tailscale.com/admin/machines**.
+2. Click the **⋯** at the end of the PC's row and choose **Disable key expiry**. The row then shows **Expiry disabled**.
+
+Otherwise Tailscale makes the PC sign in again every few months, and it quietly drops off your tailnet until you do.
+
+**7. Stop the PC from sleeping.** In **Settings → System → Power**, set sleep to **Never** when plugged in.
+
+**8. Check it.** On your phone, use mobile data with Tailscale connected, and browse a little. Your phone's lookups should appear in AdGuard's **Query log**.
+
+> **If the PC is off while you're out,** devices using it for DNS can't resolve anything. Turn off **Use Tailscale DNS settings** in the Tailscale app on that device until the PC is back.
+
+---
+
+## AI assistant (Zeroclaw)
+
+A Telegram bot that uses your **OpenCode Go** plan (model `kimi-k3`). It:
+
+- **Saves links:** send it a link on its own and it saves and archives it in Shiori.
+- **Sends a morning summary** at 7:00 am Mountain time, using Gatus.
+- **Answers questions,** including searching and reading public web pages.
+
+It uses its **own** Telegram bot, separate from the alerts bot.
+
+### Where things live
+
+| What | Where |
+|---|---|
+| Settings, API key and bot token | `data\zeroclaw\.zeroclaw\config.toml`. The key and token are stored encrypted. |
+| Encryption key for those secrets | `data\zeroclaw\.zeroclaw\.secret_key`. **Never share or commit it.** |
+| Instructions and personality | `data\zeroclaw\.zeroclaw\agents\5dollarluxebox\workspace\AGENTS.md` and `SOUL.md` |
+| Shiori login for the bot | Inside `AGENTS.md`. Uses a dedicated Shiori **owner** account named `assistant`. |
+
+The agent is named `5dollarluxebox`. Commands that need an agent name use `-a 5dollarluxebox`.
+
+### Security setup
+
+Applied from `zeroclaw-hardening.json`:
+
+- **Web requests:** reaches only `gatus` and `shiori` inside Docker.
+- **Turned off:** shell commands, writing files and the browser.
+- **Docker access:** none. There's no Docker socket, and the only folder it can see is `data\zeroclaw`.
+- **Limits:** 15 tool steps and 5 minutes per task, and 120 actions per hour.
+- **Telegram:** only paired accounts can use it.
+- **Shiori:** the `assistant` account has to be an owner, because Shiori's read-only accounts can't add bookmarks. The worst a misbehaving bot could do is change bookmarks, so back up `data\`.
+
+### Running Zeroclaw commands
+
+Only one Zeroclaw process can use its data at a time, so **stop the service before running a command, then start it again**. Otherwise you get "another ZeroClaw process owns the config state".
+
+```powershell
+docker compose stop zeroclaw
+docker compose run --rm zeroclaw <command>
+docker compose up -d zeroclaw
+```
+
+Useful commands:
+
+| Task | Command |
+|---|---|
+| Chat from the terminal | `agent -a 5dollarluxebox -m "Say hello"` |
+| See or change a setting | `config get <path>` or `config set --no-interactive <path> "<value>"` |
+| List all settings | `config list` |
+| List scheduled jobs | `cron list` |
+| Apply a settings patch | `docker compose run --rm -T zeroclaw config patch - < zeroclaw-hardening.json` |
+
+**Cmd tip:** paste each command on its own line. In this window, Ctrl+V doesn't reach Docker's interactive prompts, so give values on the command line with `--no-interactive`.
+
+### Changing how it behaves
+
+1. Edit `AGENTS.md` (what it does) or `SOUL.md` (its tone) in Notepad.
+2. Run `docker compose restart zeroclaw`.
+
+### Adding someone (for example a family group chat)
+
+1. They message the bot. It replies with a `zeroclaw channel bind-telegram ...` command.
+2. Run that command inside Zeroclaw, stopping the service first as above.
+
+For a group chat:
+1. Add the bot to the group.
+2. Set mention-only, so it only answers when tagged:
+   ```powershell
+   docker compose run --rm zeroclaw config set --no-interactive channels.telegram.telegram.mention_only true
+   ```
+
+### The morning summary
+
+It's a scheduled job (`cron list` shows it), limited to the `http_request` tool and delivered to your Telegram chat ID.
+
+To change the time:
+1. Delete the job: `cron remove <id>`.
+2. Add it again with the command below, changing `"0 7 * * *"` (minute, hour). Paste it as one line:
+
+```powershell
+docker compose run --rm zeroclaw cron add "0 7 * * *" "Morning homelab summary. Use http_request to GET http://gatus:8080/api/v1/endpoints/statuses. For each endpoint, check whether its newest result succeeded, and look at its events list for any UNHEALTHY events in the last 24 hours. Reply with a short Telegram message: first line either Homelab: all good or Homelab: N issues. Then one line per service that is down now or had problems in the last 24 hours, saying when. If all is well, add one line saying how many services are healthy. No intro, no sign-off, at most 8 lines." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
+```
+
+### Updating Zeroclaw
+
+Zeroclaw changes quickly, and updates can change its config format. When Diun reports an update:
+
+1. Back up `data\zeroclaw`.
+2. Update just Zeroclaw:
+   ```powershell
+   docker compose pull zeroclaw
+   docker compose up -d zeroclaw
+   ```
+3. Check the log for config errors: `docker logs zeroclaw --tail 40`.
+   - If the config needs updating, stop Zeroclaw and run `config migrate`.
+
+---
+
+## Day-to-day use
+
+### Common commands
+
+Run these from `C:\repos\homelab`:
+
+| Task | Command |
+|---|---|
+| Start or apply changes | `docker compose up -d` |
+| Stop everything | `docker compose down` |
+| See what's running | `docker compose ps` |
+| Restart one app | `docker restart gatus` |
+| Show an app's logs | `docker logs -f gatus` (or use Dozzle) |
+| Remove containers no longer in the file | `docker compose up -d --remove-orphans` |
+
+`docker compose down` stops the containers but keeps your data, which lives in `data\`.
+
+### Updating apps
+
+When Diun tells you about an update, run:
+
+```powershell
+docker compose pull
+docker compose up -d
+```
+
+### Changing Gatus checks
+
+1. Edit `gatus\config.yaml`.
+2. Run `docker restart gatus`. Always do this: on Docker Desktop, Gatus often doesn't notice file changes made from Windows and keeps running the old config.
+3. Check it loaded alerts: `docker logs gatus --since 1m 2>&1 | findstr /i "alert telegram ignoring"`. If you see "Alerting is not configured" or "Ignoring provider=telegram", alerts are off.
+
+To watch another service, copy an existing entry and change `name` and `url`. Use the container name for services in Docker, like `http://fusion:8080`. Use `host.docker.internal` for programs running on Windows, like Jellyfin. Keep the `alerts:` section if you want Telegram messages.
+
+---
+
+## Saving changes to GitHub
+
+### First-time setup
+
+Do this once:
+
+```powershell
+gh auth login
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
+```
+
+For `gh auth login`, choose GitHub.com, then HTTPS, then log in with a web browser.
+
+```powershell
+cd C:\repos\homelab
+git init
+git add .
+git status
+```
+
+**Check that `git status` lists only these files:**
+
+- `docker-compose.yml`
+- `.env.example`
+- `.gitignore`
+- `README.md`
+- `gatus/config.yaml`
+- `zeroclaw-hardening.json`
+
+If you see `.env` or anything in `data/`, **stop** and fix `.gitignore` first. Then run:
+
+```powershell
+git commit -m "Initial homelab setup"
+gh repo create homelab --private --source=. --push
+```
+
+### After each change
+
+```powershell
+git add .
+git commit -m "Describe what changed"
+git push
+```
+
+> **If `.env` is ever pushed by accident:** revoke the bot token with BotFather (`/revoke`), make a new one, and change any passwords that were in the file. Deleting the file from GitHub afterwards isn't enough, because it stays in the history.
+
+---
+
+## Backups
+
+GitHub only holds the **setup**. Your **data** is in `C:\repos\homelab\data`:
+
+- AdGuard settings and query history
+- Beszel history and keys
+- Gatus history
+- Fusion feeds
+- Shiori bookmarks and archived pages
+- Diun's record of current versions
+- Zeroclaw's settings, memory, schedule, instructions and its `.secret_key`
+
+To back up:
+
+1. Run `docker compose down`, so nothing is mid-write.
+2. Copy `C:\repos\homelab\data` and `C:\repos\homelab\.env` somewhere safe, like an external drive or cloud storage.
+3. Run `docker compose up -d`.
+
+To restore on a new PC: clone the repo, copy `data\` and `.env` back in, and run `docker compose up -d`.
+
+> Your backup contains Zeroclaw's `.secret_key`, which unlocks its saved API key and bot token. Keep backups somewhere private.
+
+---
+
+## Troubleshooting
+
+### "Port 53 already in use" when starting AdGuard
+
+Another program on the PC is using DNS. Find it with:
+
+```powershell
+netstat -ano | findstr :53
+```
+
+Then look up the process ID (the last column) in Task Manager → Details. Internet Connection Sharing (the `SharedAccess` service) is a common cause.
+
+### This PC can't resolve names (`winget` error 12007, websites not loading)
+
+The PC is probably sending its DNS through Tailscale to itself. Run:
+
+```powershell
+tailscale set --accept-dns=false
+```
+
+See step 5 of the Tailscale section.
+
+### A website or app stopped working
+
+AdGuard is probably blocking something it needs. Open the AdGuard **Query log**, find the blocked domain and click **Unblock**.
+
+### Internet is slow for every device
+
+Make sure the AdGuard **Rate limit** is `0` (**Settings → DNS settings**).
+
+### A Gatus check shows down, but the app works in the browser
+
+- **Docker apps:** in `gatus\config.yaml`, the URL must use the container name and the container's own port, like `http://fusion:8080`, not `localhost:8082`.
+- **Jellyfin or other Windows programs:**
+  1. Check that `http://localhost:8096/health` says `Healthy` in your browser.
+  2. Allow the program through Windows Firewall: **Windows Security → Firewall → Allow an app through firewall**, with Private checked.
+
+### Beszel shows a system as down
+
+- **Docker agent:** check that `BESZEL_AGENT_KEY` in `.env` matches the key in Beszel. Then run `docker compose up -d`.
+- **Windows agent:** in **Services** (`services.msc`), check that `beszel-agent` is running.
+
+### No Telegram messages
+
+1. Check that both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are filled in, with no quotes or spaces.
+2. Make sure you pressed **Start** in the bot chat.
+3. Look at the `diun` or `gatus` logs in Dozzle for errors.
+
+### The Zeroclaw bot doesn't reply
+
+1. Check the log: `docker logs zeroclaw --tail 40`.
+2. "Rejected its credentials" means the OpenCode key is wrong. Set it again with:
+   ```powershell
+   config set --no-interactive providers.models.opencode.default.api_key "KEY"
+   ```
+3. "Rejected the request" means the model address or name is wrong. The address must be the full `https://opencode.ai/zen/go/v1/chat/completions`.
+4. Check your usage limits in the OpenCode Console.
+
+### The Zeroclaw bot can't save to Shiori
+
+Run `docker logs shiori --tail 30`.
+
+- **"account level is not sufficient":** the `assistant` account isn't an owner. Delete it and recreate it as an owner, then run `docker compose restart zeroclaw`.
+- **401 errors:** the password in `AGENTS.md` doesn't match the account.
+
+### Anything else
+
+Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
+
+---
+
+## Reference
+
+### Ports
+
+| Port | App |
+|---|---|
+| 53 (TCP and UDP) | AdGuard DNS |
+| 3000 | AdGuard first-run setup |
+| 8053 | AdGuard dashboard |
+| 8080 | Dozzle |
+| 8081 | Gatus |
+| 8082 | Fusion |
+| 8083 | Shiori |
+| 8090 | Beszel |
+| 45876 | Beszel agents |
+| 8096 | Jellyfin (on Windows, not in Docker) |
+| 42617 | Zeroclaw dashboard (this PC only) |
+
+### Security notes
+
+- Docker Desktop makes these ports reachable from **any device on your home network**, and Dozzle and Gatus have **no login**. That's usually fine on a home network you trust.
+- Remote access is through **Tailscale only**. Nothing is exposed to the internet.
+- Zeroclaw's secrets are stored encrypted in `data\zeroclaw`, and its Shiori password is in `AGENTS.md`, also under `data\`.
+- Other secrets live only in `.env`. `gatus\config.yaml` refers to them as `${TELEGRAM_BOT_TOKEN}` and `${TELEGRAM_CHAT_ID}`, so it's safe to commit.

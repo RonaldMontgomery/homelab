@@ -1,0 +1,76 @@
+# Telegram settings come from .env (passed in via docker-compose.yml),
+# so no secrets live in this file and it's safe to commit to GitHub.
+alerting:
+  telegram:
+    token: "${TELEGRAM_BOT_TOKEN}"
+    id: "${TELEGRAM_CHAT_ID}"
+    default-alert:
+      enabled: true
+      failure-threshold: 3     # alert after 3 failed checks in a row (~3 min)
+      success-threshold: 2     # "resolved" after 2 good checks in a row
+      send-on-resolved: true   # also tell me when it's back up
+
+endpoints:
+  - name: AdGuard DNS
+    url: "adguard"
+    interval: 1m
+    dns:
+      query-name: "example.com"
+      query-type: "A"
+    conditions:
+      - "[DNS_RCODE] == NOERROR"
+    alerts:
+      - type: telegram
+
+  - name: Fusion
+    url: "http://fusion:8080"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+
+  - name: Shiori
+    url: "http://shiori:8080"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+
+  - name: Dozzle
+    url: "http://dozzle:8080"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+
+  - name: Beszel
+    url: "http://beszel:8090"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+
+  - name: Zeroclaw assistant
+    url: "http://zeroclaw:42617/health"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+
+  # Jellyfin runs on Windows itself, not in Docker, so reach it via host.docker.internal
+  - name: Jellyfin
+    group: Windows host
+    url: "http://host.docker.internal:8096/health"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+      - "[BODY] == Healthy"
+      - "[RESPONSE_TIME] < 2000"
+    alerts:
+      - type: telegram
+        description: "Jellyfin on the Windows PC is down or slow"

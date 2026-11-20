@@ -1,0 +1,14 @@
+# Secrets: your real tokens and passwords. Only .env.example gets committed.
+.env
+
+# App data: databases, AdGuard settings, Beszel keys, Shiori archives, etc.
+# Private and can get large. Back this folder up separately instead.
+data/
+
+# Zeroclaw diagnostic dumps
+zeroclaw-schema.json
+zeroclaw-settings.txt
+
+# Windows clutter
+Thumbs.db
+desktop.ini".env" 

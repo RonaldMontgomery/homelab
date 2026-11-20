@@ -1,0 +1,129 @@
+# Recreation of the "$10 OpenStick homelab" stack (blog.bosscher.ch) in Docker Compose.
+# Usage (PowerShell, in this folder):
+#   copy .env.example .env    # then fill in .env
+#   docker compose up -d
+#
+# Host ports used: 53 (DNS), 3000 (AdGuard setup), 8053 (AdGuard UI after setup),
+# 8090 (Beszel), 8080 (Dozzle), 8081 (Gatus), 8082 (Fusion), 8083 (Shiori)
+
+services:
+  # --- DNS filtering -------------------------------------------------------
+  adguard:
+    image: adguard/adguardhome:latest
+    container_name: adguard
+    restart: unless-stopped
+    ports:
+      - "53:53/tcp"
+      - "53:53/udp"
+      - "3000:3000/tcp"   # first-run setup wizard
+      - "8053:80/tcp"     # web UI (pick port 80 in the wizard)
+    volumes:
+      - ./data/adguard/work:/opt/adguardhome/work
+      - ./data/adguard/conf:/opt/adguardhome/conf
+
+  # --- Monitoring: CPU/memory graphs + alerts ------------------------------
+  beszel:
+    image: henrygd/beszel:latest
+    container_name: beszel
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    volumes:
+      - ./data/beszel:/beszel_data
+
+  # On Docker Desktop this agent sees the Docker VM, not Windows. Keep it for
+  # per-container CPU/memory graphs. In Beszel: Add system -> host "beszel-agent",
+  # port 45876. For Windows itself, install the native agent:
+  #   winget install -e --id henrygd.beszel-agent   then add host "host.docker.internal".
+  beszel-agent:
+    image: henrygd/beszel-agent:latest
+    container_name: beszel-agent
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      LISTEN: 45876
+      KEY: ${BESZEL_AGENT_KEY}   # copy from Beszel UI -> "Add system"
+
+  # --- Container log viewer -----------------------------------------------
+  dozzle:
+    image: amir20/dozzle:latest
+    container_name: dozzle
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  # --- Uptime / status checks ----------------------------------------------
+  gatus:
+    image: twinproduction/gatus:latest
+    container_name: gatus
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./gatus:/config
+    environment:   # used by the Telegram alerts in gatus/config.yaml
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID}
+
+  # --- RSS reader ----------------------------------------------------------
+  fusion:
+    image: ghcr.io/0x2e/fusion:latest
+    container_name: fusion
+    restart: unless-stopped
+    ports:
+      - "8082:8080"
+    environment:
+      PASSWORD: ${FUSION_PASSWORD}
+    volumes:
+      - ./data/fusion:/data
+
+  # --- Bookmarks + page archiving ------------------------------------------
+  shiori:
+    image: ghcr.io/go-shiori/shiori:latest
+    container_name: shiori
+    restart: unless-stopped
+    ports:
+      - "8083:8080"
+    environment:
+      SHIORI_DIR: /shiori
+    volumes:
+      - ./data/shiori:/shiori
+    # default login: shiori / gopher — change it immediately
+
+  # --- Notifies you when container images have updates ----------------------
+  diun:
+    image: crazymax/diun:latest
+    container_name: diun
+    restart: unless-stopped
+    command: serve
+    volumes:
+      - ./data/diun:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      TZ: ${TZ}
+      DIUN_WATCH_SCHEDULE: "0 */6 * * *"
+      DIUN_PROVIDERS_DOCKER: "true"
+      DIUN_PROVIDERS_DOCKER_WATCHBYDEFAULT: "true"
+      DIUN_NOTIF_TELEGRAM_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      DIUN_NOTIF_TELEGRAM_CHATIDS: ${TELEGRAM_CHAT_ID}
+
+  # --- AI assistant on Telegram ------------------------------------------
+  # Uses your OpenCode Go plan (Claude Haiku 5.5). Deliberately has NO Docker
+  # socket and only its own data folder mounted: it can only reach what its config allows.
+  zeroclaw:
+    image: ghcr.io/zeroclaw-labs/zeroclaw:latest
+    container_name: zeroclaw
+    restart: unless-stopped
+    command: ["daemon"]   # runs Telegram, the scheduler and the web dashboard
+    # Model, API key and Telegram token live (encrypted) in Zeroclaw's own config:
+    # data/zeroclaw/.zeroclaw/config.toml. Change them with:
+    #   docker compose run --rm zeroclaw config set --no-interactive <path> "<value>"
+    environment:
+      TZ: ${TZ}
+    ports:
+      - "127.0.0.1:42617:42617"   # dashboard, reachable from this PC only
+    volumes:
+      - ./data/zeroclaw:/zeroclaw-data   # config, memory and Telegram pairing
