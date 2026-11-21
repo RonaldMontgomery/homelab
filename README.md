@@ -110,6 +110,7 @@ Fill in what you have. Lines can stay blank until you reach the step that needs 
 | `TZ` | Your time zone | e.g. `America/Denver` |
 | `BESZEL_AGENT_KEY` | Lets the container agent talk to Beszel | Beszel → **Add system** (step 4) |
 | `FUSION_PASSWORD` | Login password for Fusion | Choose your own |
+| `SHIORI_SECRET_KEY` | Keeps Shiori logins valid across restarts | Any long random string. In PowerShell: `[guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")` |
 | `TELEGRAM_BOT_TOKEN` | Bot used by Diun and Gatus | @BotFather ([Telegram notifications](#telegram-notifications)) |
 | `TELEGRAM_CHAT_ID` | Where the bot sends messages | `getUpdates` page ([Telegram notifications](#telegram-notifications)) |
 
@@ -205,6 +206,8 @@ Open the **Query log**, find the blocked domain (shown in red) and click **Unblo
 ### Shiori
 
 Open `localhost:8083` and log in with `shiori` / `gopher`. **Change the password immediately.**
+
+For the AI assistant, also create an account named `assistant` with **owner** rights. Shiori's normal accounts are read-only and can't add bookmarks. If you change an account's level, delete and recreate it instead of editing it, because Shiori doesn't always save the change.
 
 ### Fusion, Dozzle, Gatus
 
@@ -387,9 +390,12 @@ Useful commands:
 | See or change a setting | `config get <path>` or `config set --no-interactive <path> "<value>"` |
 | List all settings | `config list` |
 | List scheduled jobs | `cron list` |
-| Apply a settings patch | `docker compose run --rm -T zeroclaw config patch - < zeroclaw-hardening.json` |
+| Apply a settings patch (Command Prompt) | `docker compose run --rm -T zeroclaw config patch - < zeroclaw-hardening.json` |
+| Apply a settings patch (PowerShell) | `Get-Content zeroclaw-hardening.json \| docker compose run --rm -T zeroclaw config patch -` |
 
-**Cmd tip:** paste each command on its own line. In this window, Ctrl+V doesn't reach Docker's interactive prompts, so give values on the command line with `--no-interactive`.
+**Command Prompt or PowerShell?** Most commands in this README work in both. The exception is `<` (feeding a file into a command), which only works in Command Prompt; use the PowerShell form above instead.
+
+**Paste tip:** paste each command on its own line. In Command Prompt, Ctrl+V may not reach Docker's interactive prompts, so give values on the command line with `--no-interactive`.
 
 ### Changing how it behaves
 
@@ -432,15 +438,26 @@ Docker logs → socket-proxy (read-only) → log-digest (filters) → Zeroclaw (
 
 **What log-digest does**
 - Keeps only lines that look like errors or warnings, minus the patterns in `log-digest\ignore.txt`.
+  - When a line states its own level (`level=info`, `[info]`, `INF` and so on), that wins. INFO and DEBUG lines are never reported, even if they mention words like "timeout".
+  - Counters like `failed=0` count as good news.
 - Groups repeated lines and counts them.
 - Flags containers that are stopped, restarted or unhealthy.
-- Masks IP addresses, emails and tokens before anything reaches the AI. Names like Quad9 stay readable.
+- Masks private data before anything reaches the AI: IP addresses, emails, tokens and passwords, and the domains looked up in DNS logs (`question=`, `query=`, `domain=` and `host=` fields). Names like Quad9 stay readable.
 - Labels each error **NEW** or **RECURRING (seen on N days)**. The script keeps track itself in `data\log-digest\state.json`, so it doesn't rely on the AI's memory. Errors not seen for 14 days are forgotten.
 - Caps the digest at 6,000 characters.
 
 **Asking about logs any time.** Message the bot "anything in the logs?" or "any errors in the last 6 hours?". These on-demand checks don't affect what the morning summary counts as new.
 
-**Too much noise?** Add a pattern to `log-digest\ignore.txt`: one regular expression per line, matched without regard to case. No restart is needed. For example, to drop a harmless recurring line from Fusion:
+This works because the end of `AGENTS.md` has this section. If you ever rebuild the bot, add it back:
+
+```
+## Logs (log-digest)
+- GET http://log-digest:8000/digest for errors in the last 24 hours, or add ?hours=6 for a shorter window.
+- Never add commit=1; that is only for the 7 am job.
+- Summarise in a few bullets: container, count, what the message says. Don't guess causes the message doesn't state.
+```
+
+**Too much noise?** Add a pattern to `log-digest\ignore.txt`: one regular expression per line, matched without regard to case. No restart is needed. Changes to `log_digest.py` itself do need `docker restart log-digest`. For example, to drop a harmless recurring line from Fusion:
 
 ```
 feed .* timed out
@@ -566,6 +583,7 @@ GitHub only holds the **setup**. Your **data** is in `C:\repos\homelab\data`:
 - Shiori bookmarks and archived pages
 - Diun's record of current versions
 - Zeroclaw's settings, memory, schedule, instructions and its `.secret_key`
+- log-digest's record of which errors it has already seen
 
 To back up:
 
