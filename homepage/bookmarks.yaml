@@ -1,0 +1,11 @@
+# Optional links shown under the tiles: https://gethomepage.dev/configs/bookmarks/
+- Admin:
+    - Tailscale:
+        - icon: tailscale.png
+          href: https://login.tailscale.com/admin/machines
+    - OpenCode:
+        - icon: mdi-console
+          href: https://opencode.ai
+    - GitHub repo:
+        - icon: github.png
+          href: https://github.com/

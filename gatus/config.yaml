@@ -70,6 +70,30 @@ endpoints:
     alerts:
       - type: telegram
 
+  - name: Homepage
+    url: "http://homepage:3000"
+    interval: 5m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+
+  - name: Speedtest Tracker
+    url: "http://speedtest-tracker"
+    interval: 5m
+    conditions:
+      - "[STATUS] < 400"
+    alerts:
+      - type: telegram
+
+  - name: Backrest
+    url: "http://backrest:9898"
+    interval: 5m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+
   # Jellyfin runs on Windows itself, not in Docker, so reach it via host.docker.internal
   - name: Jellyfin
     group: Windows host

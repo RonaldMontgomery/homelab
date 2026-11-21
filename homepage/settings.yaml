@@ -1,0 +1,19 @@
+# Homepage settings: https://gethomepage.dev/configs/settings/
+title: Homelab
+theme: dark
+color: slate
+headerStyle: clean
+hideVersion: true
+layout:
+  Network:
+    style: row
+    columns: 3
+  Monitoring:
+    style: row
+    columns: 3
+  Media & reading:
+    style: row
+    columns: 3
+  System:
+    style: row
+    columns: 3

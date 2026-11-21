@@ -9,6 +9,12 @@ data/
 zeroclaw-schema.json
 zeroclaw-settings.txt
 
+# Local backup folder used when BACKUP_DIR is blank
+backups/
+
+# Homepage writes its logs into its config folder
+homepage/logs/
+
 # Windows clutter
 Thumbs.db
-desktop.ini".env" 
+desktop.ini

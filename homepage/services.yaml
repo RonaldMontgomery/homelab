@@ -1,0 +1,97 @@
+# Tiles on the start page: https://gethomepage.dev/configs/services/
+#
+# href   = the link you click. Uses your Tailscale IP (HOMEPAGE_HOST in .env), so it
+#          works on this PC and on your phone over Tailscale.
+# widget = live stats. Homepage fetches these itself, using the internal Docker names.
+# server/container = shows running/stopped status, read through the read-only socket-proxy.
+# {{HOMEPAGE_VAR_...}} values come from .env, so no passwords are stored in this file.
+
+- Network:
+    - AdGuard Home:
+        icon: adguard-home.png
+        href: http://{{HOMEPAGE_VAR_HOST}}:8053
+        description: DNS ad blocking
+        server: my-docker
+        container: adguard
+        widget:
+          type: adguard
+          url: http://adguard:80
+          username: "{{HOMEPAGE_VAR_ADGUARD_USER}}"
+          password: "{{HOMEPAGE_VAR_ADGUARD_PASSWORD}}"
+    - Speedtest Tracker:
+        icon: speedtest-tracker.png
+        href: http://{{HOMEPAGE_VAR_HOST}}:8085
+        description: Internet speed every 4 hours
+        server: my-docker
+        container: speedtest-tracker
+        widget:
+          type: speedtest
+          url: http://speedtest-tracker
+          version: 2
+          key: "{{HOMEPAGE_VAR_SPEEDTEST_KEY}}"
+
+- Monitoring:
+    - Gatus:
+        icon: gatus.png
+        href: http://{{HOMEPAGE_VAR_HOST}}:8081
+        description: Is everything up?
+        server: my-docker
+        container: gatus
+        widget:
+          type: gatus
+          url: http://gatus:8080
+    - Beszel:
+        icon: beszel.png
+        href: http://{{HOMEPAGE_VAR_HOST}}:8090
+        description: CPU, memory and disk graphs
+        server: my-docker
+        container: beszel
+    - Dozzle:
+        icon: dozzle.png
+        href: http://{{HOMEPAGE_VAR_HOST}}:8080
+        description: Container logs
+        server: my-docker
+        container: dozzle
+
+- Media & reading:
+    - Jellyfin:
+        icon: jellyfin.png
+        href: http://{{HOMEPAGE_VAR_HOST}}:8096
+        description: Movies and shows
+        widget:
+          type: jellyfin
+          url: http://host.docker.internal:8096
+          key: "{{HOMEPAGE_VAR_JELLYFIN_KEY}}"
+          version: 2   # Jellyfin 10.12+ removed the old /emby API that version 1 uses
+          enableBlocks: true
+          enableNowPlaying: true
+    - Fusion:
+        icon: mdi-rss
+        href: http://{{HOMEPAGE_VAR_HOST}}:8082
+        description: RSS reader
+        server: my-docker
+        container: fusion
+    - Shiori:
+        icon: mdi-bookmark-multiple
+        href: http://{{HOMEPAGE_VAR_HOST}}:8083
+        description: Saved and archived pages
+        server: my-docker
+        container: shiori
+
+- System:
+    - Backrest:
+        icon: mdi-backup-restore
+        href: http://{{HOMEPAGE_VAR_HOST}}:9898
+        description: Nightly backups
+        server: my-docker
+        container: backrest
+    - AI assistant:
+        icon: mdi-robot-happy
+        description: Zeroclaw, on Telegram
+        server: my-docker
+        container: zeroclaw
+    - Log digest:
+        icon: mdi-text-search
+        description: Feeds the 7 am summary
+        server: my-docker
+        container: log-digest

@@ -1,6 +1,6 @@
 # Homelab
 
-A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking, monitoring, uptime alerts, an RSS reader, a bookmark archive and an AI assistant on Telegram. Based on [What I run on my $10 USD OpenStick homelab](https://blog.bosscher.ch/posts/openstick/), adapted for Windows and Tailscale.
+A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking, monitoring, uptime alerts, an RSS reader, a bookmark archive and an AI assistant on Telegram, a start page, internet speed history and automatic backups. Based on [What I run on my $10 USD OpenStick homelab](https://blog.bosscher.ch/posts/openstick/), adapted for Windows and Tailscale.
 
 ## Contents
 
@@ -12,6 +12,8 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 - [Telegram notifications](#telegram-notifications)
 - [Tailscale: reach everything and use AdGuard from anywhere](#tailscale-reach-everything-and-use-adguard-from-anywhere)
 - [AI assistant (Zeroclaw)](#ai-assistant-zeroclaw)
+- [Start page (Homepage)](#start-page-homepage)
+- [Speedtest Tracker](#speedtest-tracker)
 - [Day-to-day use](#day-to-day-use)
 - [Saving changes to GitHub](#saving-changes-to-github)
 - [Backups](#backups)
@@ -35,7 +37,10 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **Diun** | Sends a Telegram message when a container has an update | no page |
 | **Zeroclaw** | AI assistant on Telegram: saves links to Shiori, sends a 7 am homelab summary, answers questions | Telegram (dashboard at `localhost:42617`) |
 | **log-digest** | Filters the last 24 hours of container logs into a short list of new and recurring errors, for the 7 am summary | no page (`http://log-digest:8000/digest` inside Docker) |
-| **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs, and nothing else | no page |
+| **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs and Homepage read container status, and nothing else | no page |
+| **Homepage** | Start page with a tile for every app, live stats and running/stopped status | `localhost:8084` |
+| **Speedtest Tracker** | Tests your internet speed every 4 hours and graphs the history | `localhost:8085` |
+| **Backrest** | Nightly encrypted backups of `data` and `.env` to another drive or the cloud | `localhost:9898` |
 
 Gatus also watches **Jellyfin**, which runs on Windows itself, not in Docker.
 
@@ -55,7 +60,9 @@ C:\repos\homelab\
 │   └── ignore.txt       # log lines to leave out of the digest
 ├── gatus\
 │   └── config.yaml      # Gatus checks and alert settings
-└── data\                # created automatically; all app data (NOT committed)
+├── homepage\             # start page layout (tiles, widgets); no secrets
+├── data\                # created automatically; all app data (NOT committed)
+└── backups\             # only used if BACKUP_DIR is blank (NOT committed)
 ```
 
 > **Never commit `.env` or `data\`.** `.gitignore` already excludes them.
@@ -113,6 +120,12 @@ Fill in what you have. Lines can stay blank until you reach the step that needs 
 | `SHIORI_SECRET_KEY` | Keeps Shiori logins valid across restarts | Any long random string. In PowerShell: `[guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")` |
 | `TELEGRAM_BOT_TOKEN` | Bot used by Diun and Gatus | @BotFather ([Telegram notifications](#telegram-notifications)) |
 | `TELEGRAM_CHAT_ID` | Where the bot sends messages | `getUpdates` page ([Telegram notifications](#telegram-notifications)) |
+| `BACKUP_DIR` | Where Backrest writes backups | A folder on **another drive**, with forward slashes, e.g. `E:/homelab-backups` |
+| `HOMEPAGE_HOST` | This PC's Tailscale IP, used for the start page's links | `tailscale ip -4` |
+| `HOMEPAGE_ADGUARD_USER`, `HOMEPAGE_ADGUARD_PASSWORD` | Optional: AdGuard stats on the start page | Your AdGuard login |
+| `HOMEPAGE_JELLYFIN_KEY` | Optional: Jellyfin stats on the start page | Jellyfin → **Dashboard → API Keys** |
+| `HOMEPAGE_SPEEDTEST_KEY` | Optional: speed results on the start page | Speedtest Tracker → your profile → **API Tokens** |
+| `SPEEDTEST_APP_KEY` | Speedtest Tracker's encryption key. **Never change it after first start** | See [Speedtest Tracker](#speedtest-tracker) |
 
 Use no quotes and no spaces around `=`.
 
@@ -484,6 +497,49 @@ Zeroclaw changes quickly, and updates can change its config format. When Diun re
 
 ---
 
+## Start page (Homepage)
+
+Open **`localhost:8084`** on this PC, or **`http://<your Tailscale IP>:8084`** on your phone with Tailscale on. Add it to your phone's home screen for an app-like icon.
+
+Each tile links to an app and shows whether its container is running. Some also show live stats: AdGuard's blocked queries, Jellyfin's libraries and what's playing, Gatus's status, and the latest speed test.
+
+**Setup**
+1. In `.env`, set `HOMEPAGE_HOST` to this PC's Tailscale IP (`tailscale ip -4`).
+2. For live stats, also fill in the optional `HOMEPAGE_...` lines. Tiles without them still work as links.
+3. Run `docker compose up -d homepage`.
+
+**Changing tiles:** edit the files in `homepage\` (`services.yaml` for tiles, `widgets.yaml` for the top bar, `bookmarks.yaml` for links). Homepage picks up changes on the next page refresh.
+
+**"Host validation failed":** you opened Homepage from an address it doesn't know.
+- The allowed addresses are set by `HOMEPAGE_ALLOWED_HOSTS` in `docker-compose.yml`.
+- To use your PC's Tailscale name (e.g. `mypc:8084`), add it to that list.
+- Then run `docker compose up -d homepage`. A restart isn't enough for this change.
+
+Homepage reads container status through the read-only `socket-proxy`, never the Docker socket itself.
+
+---
+
+## Speedtest Tracker
+
+Runs an internet speed test every 4 hours (at :17 past) and keeps the history. It's useful when your connection feels slow or your ISP needs evidence. Open **`localhost:8085`**.
+
+**First-time setup**
+1. Generate the encryption key **once**. In PowerShell:
+   ```powershell
+   $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); "base64:" + [Convert]::ToBase64String($b)
+   ```
+   Put the result in `.env` as `SPEEDTEST_APP_KEY=base64:...`.
+2. Run `docker compose up -d speedtest-tracker`.
+3. Open `localhost:8085` and sign in with the default login, **`admin@example.com`** / **`password`**. **Change both immediately** under your profile.
+4. Optional: for the start-page widget, create an API token under your profile → **API Tokens** with **read** access to results. Put it in `.env` as `HOMEPAGE_SPEEDTEST_KEY`, then run `docker compose up -d homepage`.
+5. Optional: for Telegram alerts when speeds drop, open **Settings → Notifications → Telegram**, add your `TELEGRAM_CHAT_ID` and set thresholds. It uses the alerts bot, whose token is passed in from `.env`.
+
+**Don't change `SPEEDTEST_APP_KEY` later.** It encrypts stored settings, and changing it makes the app unusable until you restore the old key.
+
+**Data use:** each test downloads and uploads for about 10–20 seconds. On a fast connection that's a few hundred MB per test, so 6 tests a day add up. If you have a data cap, change `SPEEDTEST_SCHEDULE` in `docker-compose.yml`. For example, `17 6,18 * * *` tests twice a day.
+
+---
+
 ## Day-to-day use
 
 ### Common commands
@@ -552,6 +608,7 @@ git status
 - `zeroclaw-log-digest.json`
 - `log-digest/log_digest.py`
 - `log-digest/ignore.txt`
+- `homepage/` (5 `.yaml` files)
 
 If you see `.env` or anything in `data/`, **stop** and fix `.gitignore` first. Then run:
 
@@ -574,7 +631,7 @@ git push
 
 ## Backups
 
-GitHub only holds the **setup**. Your **data** is in `C:\repos\homelab\data`:
+GitHub only holds the **setup**. Your **data** lives in `C:\repos\homelab\data`, plus your secrets in `.env`:
 
 - AdGuard settings and query history
 - Beszel history and keys
@@ -584,16 +641,47 @@ GitHub only holds the **setup**. Your **data** is in `C:\repos\homelab\data`:
 - Diun's record of current versions
 - Zeroclaw's settings, memory, schedule, instructions and its `.secret_key`
 - log-digest's record of which errors it has already seen
+- Speedtest history and Backrest's own settings
 
-To back up:
+### Automatic backups with Backrest
+
+Backrest (`localhost:9898`) backs up `data` and `.env` every night, encrypted. It sees them **read-only**: it can't change or delete your live data.
+
+**First-time setup**
+1. In `.env`, set `BACKUP_DIR` to a folder on **another drive**, with forward slashes, e.g. `E:/homelab-backups`.
+   - If you leave it blank, backups go to `backups\` on the same disk. That protects against mistakes, but not a failed disk.
+2. Run `docker compose up -d backrest`, then open `localhost:9898` and create a Backrest login.
+3. **Add a repository** (where backups are stored):
+   - Name: `local`
+   - URI: `/repos/homelab`
+   - Password: a **new, strong password**. **Store it in your password manager.** Without it, the backups can't be restored, even by you.
+4. **Add a plan** (what to back up, and when):
+   - Repository: `local`
+   - Paths: `/userdata/data` and `/userdata/env`
+   - Excludes: `/userdata/data/backrest`. Backrest's own working files don't need backing up and would grow every night.
+   - Schedule: daily at **3:30 am**, when nothing much is happening. Docker keeps running during backups.
+   - Retention: for example, keep 14 daily, 8 weekly and 12 monthly backups.
+5. **Telegram alerts:** in the plan, add a hook:
+   - Type: **Shoutrrr**
+   - URL: `telegram://<TELEGRAM_BOT_TOKEN>@telegram?chats=<TELEGRAM_CHAT_ID>`
+   - Conditions: `CONDITION_SNAPSHOT_ERROR` and `CONDITION_ANY_ERROR`
+
+   You'll then hear about failures, not every success.
+6. Click **Backup now** once, and check that a snapshot appears.
+
+**Restoring:** in Backrest, open a snapshot, browse to a file or folder, and click **Restore**. Set the restore path to a folder under `/repos`, for example `/repos/restore`, which is on your backup drive. Backrest can't write into your live `data` folder because it only has read access. Then stop the matching container, copy what you need from the backup drive back into `data`, and start the container again.
+
+**Off-site copy, recommended:** a second repository in cloud storage protects against fire or theft. Backrest supports Backblaze B2, S3-compatible storage and others. Add it as another repository and plan, ideally weekly.
+
+> Your backups contain `.env` and Zeroclaw's `.secret_key`. They're encrypted with your repository password, which is why that password matters so much.
+
+### Manual backup (if Backrest isn't set up)
 
 1. Run `docker compose down`, so nothing is mid-write.
-2. Copy `C:\repos\homelab\data` and `C:\repos\homelab\.env` somewhere safe, like an external drive or cloud storage.
+2. Copy `C:\repos\homelab\data` and `C:\repos\homelab\.env` somewhere safe.
 3. Run `docker compose up -d`.
 
 To restore on a new PC: clone the repo, copy `data\` and `.env` back in, and run `docker compose up -d`.
-
-> Your backup contains Zeroclaw's `.secret_key`, which unlocks its saved API key and bot token. Keep backups somewhere private.
 
 ---
 
@@ -668,6 +756,18 @@ Run `docker logs shiori --tail 30`.
 2. "Connection refused" or similar means it can't reach `socket-proxy`. Run `docker compose up -d socket-proxy log-digest`.
 3. "Not allowed" or "blocked" from Zeroclaw means its allowlist is missing `log-digest`. Apply `zeroclaw-log-digest.json` again; see the AI assistant section.
 
+### Homepage tiles show an error or no stats
+
+- **"API Error" on a widget:** the matching `HOMEPAGE_...` value in `.env` is blank or wrong. Fix it, then run `docker compose up -d homepage`.
+- **Container status missing:** check that `socket-proxy` is running (`docker compose ps socket-proxy`).
+- **Jellyfin widget:** the API key must come from Jellyfin's **Dashboard → API Keys**, not your user password.
+
+### Backrest backup failed
+
+1. Open `localhost:9898`, then the failed operation, to see restic's message.
+2. "Repository does not exist" or "permission denied" means `BACKUP_DIR` points somewhere Docker can't reach. Check the drive letter and forward slashes, then run `docker compose up -d backrest`.
+3. A **warning** about files changing during the backup is normal for live databases. The snapshot is still usable.
+
 ### Anything else
 
 Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
@@ -691,6 +791,9 @@ Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
 | 45876 | Beszel agents |
 | 8096 | Jellyfin (on Windows, not in Docker) |
 | 42617 | Zeroclaw dashboard (this PC only) |
+| 8084 | Homepage |
+| 8085 | Speedtest Tracker |
+| 9898 | Backrest |
 
 ### Security notes
 

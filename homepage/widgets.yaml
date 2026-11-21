@@ -1,0 +1,13 @@
+# Top bar: https://gethomepage.dev/widgets/info/
+- greeting:
+    text_size: xl
+    text: Homelab
+- datetime:
+    text_size: l
+    format:
+      dateStyle: long
+      timeStyle: short
+      hour12: true
+- search:
+    provider: duckduckgo
+    target: _blank
