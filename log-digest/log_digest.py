@@ -50,6 +50,42 @@ ERROR_RE = re.compile(
 )
 WARN_RE = re.compile(r"\b(warn|warning)\b", re.IGNORECASE)
 
+# Explicit log levels. When a line states its level, that wins over keyword
+# guessing: an INFO line that merely mentions "timeout" is not an error.
+LEVEL_RES = [
+    re.compile(r'"(?:level|lvl|severity)"\s*:\s*"(\w+)"', re.IGNORECASE),
+    re.compile(r'\b(?:level|lvl|severity)\s*[=:]\s*"?(\w+)', re.IGNORECASE),
+    re.compile(r"^\s*\[?(trace|debug|info|notice|warn|warning|error|err|fatal|crit|critical|panic)\]?(?=[\s:\]])", re.IGNORECASE),
+    re.compile(r"^\s*\S{0,40}\s*\[(trace|debug|info|notice|warn|warning|error|err|fatal|crit|critical)\]", re.IGNORECASE),
+]
+# Short uppercase codes (zerolog style, used by Diun and others), optionally after a timezone like MST
+LEVEL_RES.append(re.compile(r"^\s*(?:[A-Z]{2,5}\s+)?(TRC|DBG|INF|WRN|ERR|FTL|PNC)\b"))
+QUIET_LEVELS = {"trace", "debug", "info", "notice", "trc", "dbg", "inf"}
+WARN_LEVELS = {"warn", "warning", "wrn"}
+ERROR_LEVELS = {"error", "err", "fatal", "crit", "critical", "panic", "ftl", "pnc"}
+ZERO_COUNTER_RE = re.compile(r"\b\w+=0\b")  # "failed=0" / "errors=0" are good news, not errors
+
+
+def classify(line):
+    """Return "error", "warning" or None for a timestamp-stripped log line."""
+    for r in LEVEL_RES:
+        m = r.search(line)
+        if m:
+            level = m.group(1).lower()
+            if level in QUIET_LEVELS:
+                return None
+            if level in WARN_LEVELS:
+                return "warning"
+            if level in ERROR_LEVELS:
+                return "error"
+            break  # unknown level word: fall back to keywords
+    text = ZERO_COUNTER_RE.sub("", line)
+    if ERROR_RE.search(text):
+        return "error"
+    if WARN_RE.search(text):
+        return "warning"
+    return None
+
 # Things that are never useful in a signature or are private.
 TIMESTAMP_RES = [
     re.compile(r"\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"),
@@ -63,6 +99,8 @@ IPV6_RE = re.compile(
     r"\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b"
     r"|(?:\b[0-9a-fA-F]{1,4})?(?::[0-9a-fA-F]{1,4})*::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?\b"
 )
+# DNS queries in AdGuard/dnsproxy logs reveal browsing history: hide the looked-up name
+DNS_QUESTION_RE = re.compile(r'(?i)\b(question|qname|query|domain|host)=("[^"]*"|\S+)')
 EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 BEARER_RE = re.compile(r"(?i)\b(bearer|token|apikey|api_key|password|secret)([\"'=: ]+)[^\s\"',;]+")
 LONG_TOKEN_RE = re.compile(r"\b[A-Za-z0-9_\-]{32,}\b")
@@ -100,6 +138,7 @@ def privacy_mask(text):
     """Mask private values but keep the line readable. Run after strip_timestamps."""
     text = ANSI_RE.sub("", text)
     text = BEARER_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", text)
+    text = DNS_QUESTION_RE.sub(lambda m: f"{m.group(1)}=<hidden>", text)
     text = EMAIL_RE.sub("<email>", text)
     text = IPV4_RE.sub("<ip>", text)
     text = IPV6_RE.sub("<ip>", text)
@@ -211,9 +250,8 @@ def build_digest(hours=WINDOW_HOURS, commit=False):
         for line in demux(raw, tty).splitlines():
             if not line.strip():
                 continue
-            is_err = bool(ERROR_RE.search(line))
-            is_warn = not is_err and bool(WARN_RE.search(line))
-            if not (is_err or is_warn):
+            level = classify(strip_timestamps(ANSI_RE.sub("", line)))
+            if level is None:
                 continue
             if any(p.search(line) for p in ignore):
                 continue
@@ -223,7 +261,7 @@ def build_digest(hours=WINDOW_HOURS, commit=False):
             if g is None:
                 groups[key] = {
                     "container": name,
-                    "level": "error" if is_err else "warning",
+                    "level": level,
                     "example": display(line),
                     "count": 1,
                 }

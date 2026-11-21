@@ -89,6 +89,7 @@ services:
       - "8083:8080"
     environment:
       SHIORI_DIR: /shiori
+      SHIORI_HTTP_SECRET_KEY: ${SHIORI_SECRET_KEY}   # keeps logins valid across restarts
     volumes:
       - ./data/shiori:/shiori
     # default login: shiori / gopher — change it immediately

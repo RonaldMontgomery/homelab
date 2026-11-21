@@ -11,3 +11,12 @@ watchdog\.executeEndpoint
 # Go stack-trace frames (the "panic ..." line above them is kept)
 ^\s*/\S+\.go:\d+
 ^goroutine \d+
+
+# Beszel on Docker Desktop can't read memory stats for some containers (harmless, beszel issue #144)
+bad memory stats
+
+# Second line of a Go panic (the readable "panic serving ..." line above it is kept)
+^\s*panic\(\{
+
+# socket-proxy (HAProxy) startup notices
+\[WARNING\].*(haproxy\.main|missing timeouts for backend)
