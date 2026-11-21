@@ -1,0 +1,13 @@
+# Lines matching any of these patterns are left out of the log digest.
+# One regular expression per line, case-insensitive. Lines starting with # are comments.
+# After editing, no restart is needed: the file is re-read on every digest.
+
+# Gatus logs every check result; failures are already covered by its own status data
+watchdog\.executeEndpoint
+
+# log-digest's own request lines
+\[log-digest\]
+
+# Go stack-trace frames (the "panic ..." line above them is kept)
+^\s*/\S+\.go:\d+
+^goroutine \d+

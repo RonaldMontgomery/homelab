@@ -127,3 +127,44 @@ services:
       - "127.0.0.1:42617:42617"   # dashboard, reachable from this PC only
     volumes:
       - ./data/zeroclaw:/zeroclaw-data   # config, memory and Telegram pairing
+
+  # --- Log digest for the 7 am summary -------------------------------------
+  # socket-proxy: read-only gateway to Docker. Allows listing containers and
+  # reading their logs; blocks starting, stopping, deleting or changing anything.
+  # It's on its own internal network, so only log-digest can talk to it.
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: socket-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1   # list/inspect containers and read logs
+      POST: 0         # no write operations of any kind
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker-api
+
+  # log-digest: filters the last 24 h of container logs into a short list of
+  # errors, marks each as new or recurring, and serves it to Zeroclaw at
+  # http://log-digest:8000/digest. Code and ignore list are in ./log-digest.
+  log-digest:
+    image: python:3.12-alpine
+    container_name: log-digest
+    restart: unless-stopped
+    command: ["python", "-u", "-I", "/app/log_digest.py"]
+    environment:
+      DOCKER_URL: http://socket-proxy:2375
+      WINDOW_HOURS: 24
+      MAX_CHARS: 6000
+    volumes:
+      - ./log-digest:/app:ro
+      - ./data/log-digest:/data
+    depends_on:
+      - socket-proxy
+    networks:
+      - default
+      - docker-api
+
+networks:
+  docker-api:
+    internal: true   # no internet, and only socket-proxy and log-digest are on it

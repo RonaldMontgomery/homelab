@@ -62,6 +62,14 @@ endpoints:
     alerts:
       - type: telegram
 
+  - name: Log digest
+    url: "http://log-digest:8000/health"
+    interval: 5m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+
   # Jellyfin runs on Windows itself, not in Docker, so reach it via host.docker.internal
   - name: Jellyfin
     group: Windows host

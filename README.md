@@ -34,6 +34,8 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **Shiori** | Bookmark manager that saves a copy of each page | `localhost:8083` |
 | **Diun** | Sends a Telegram message when a container has an update | no page |
 | **Zeroclaw** | AI assistant on Telegram: saves links to Shiori, sends a 7 am homelab summary, answers questions | Telegram (dashboard at `localhost:42617`) |
+| **log-digest** | Filters the last 24 hours of container logs into a short list of new and recurring errors, for the 7 am summary | no page (`http://log-digest:8000/digest` inside Docker) |
+| **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs, and nothing else | no page |
 
 Gatus also watches **Jellyfin**, which runs on Windows itself, not in Docker.
 
@@ -47,6 +49,10 @@ C:\repos\homelab\
 ├── .gitignore           # keeps .env and data\ out of Git
 ├── README.md            # this file
 ├── zeroclaw-hardening.json  # Zeroclaw security settings (applied once)
+├── zeroclaw-log-digest.json # lets Zeroclaw reach log-digest (applied once)
+├── log-digest\
+│   ├── log_digest.py    # the log filter script
+│   └── ignore.txt       # log lines to leave out of the digest
 ├── gatus\
 │   └── config.yaml      # Gatus checks and alert settings
 └── data\                # created automatically; all app data (NOT committed)
@@ -336,7 +342,7 @@ Otherwise Tailscale makes the PC sign in again every few months, and it quietly 
 A Telegram bot that uses your **OpenCode Go** plan (model `kimi-k3`). It:
 
 - **Saves links:** send it a link on its own and it saves and archives it in Shiori.
-- **Sends a morning summary** at 7:00 am Mountain time, using Gatus.
+- **Sends a morning summary** at 7:00 am Mountain time, using Gatus and the log digest.
 - **Answers questions,** including searching and reading public web pages.
 
 It uses its **own** Telegram bot, separate from the alerts bot.
@@ -411,7 +417,39 @@ To change the time:
 2. Add it again with the command below, changing `"0 7 * * *"` (minute, hour). Paste it as one line:
 
 ```powershell
-docker compose run --rm zeroclaw cron add "0 7 * * *" "Morning homelab summary. Use http_request to GET http://gatus:8080/api/v1/endpoints/statuses. For each endpoint, check whether its newest result succeeded, and look at its events list for any UNHEALTHY events in the last 24 hours. Reply with a short Telegram message: first line either Homelab: all good or Homelab: N issues. Then one line per service that is down now or had problems in the last 24 hours, saying when. If all is well, add one line saying how many services are healthy. No intro, no sign-off, at most 8 lines." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
+docker compose run --rm zeroclaw cron add "0 7 * * *" "Morning homelab summary. Step 1: use http_request to GET http://gatus:8080/api/v1/endpoints/statuses and check each endpoint's newest result and any UNHEALTHY events in the last 24 hours. Step 2: use http_request to GET http://log-digest:8000/digest?commit=1 for container log errors from the last 24 hours. Write one short Telegram message. First line: Homelab: all good, or Homelab: N issues. Then one line per service that is down or had problems in Gatus, saying when. Then a Logs part with at most 5 bullets: container state problems first, then NEW items, then RECURRING items only if their count looks unusually high. For each bullet give the container name, the count and what the message says in plain words. Do not guess causes the message does not state. If there is nothing notable in the logs, write Logs: nothing new. No intro, no sign-off, at most 12 lines." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
+```
+
+### Log digest in the morning summary
+
+Every morning, the 7 am job reads Gatus **and** a digest of the last 24 hours of container logs, so it can catch services that are running but logging errors.
+
+The AI never touches Docker. The chain is:
+
+```
+Docker logs → socket-proxy (read-only) → log-digest (filters) → Zeroclaw (summarises) → Telegram
+```
+
+**What log-digest does**
+- Keeps only lines that look like errors or warnings, minus the patterns in `log-digest\ignore.txt`.
+- Groups repeated lines and counts them.
+- Flags containers that are stopped, restarted or unhealthy.
+- Masks IP addresses, emails and tokens before anything reaches the AI. Names like Quad9 stay readable.
+- Labels each error **NEW** or **RECURRING (seen on N days)**. The script keeps track itself in `data\log-digest\state.json`, so it doesn't rely on the AI's memory. Errors not seen for 14 days are forgotten.
+- Caps the digest at 6,000 characters.
+
+**Asking about logs any time.** Message the bot "anything in the logs?" or "any errors in the last 6 hours?". These on-demand checks don't affect what the morning summary counts as new.
+
+**Too much noise?** Add a pattern to `log-digest\ignore.txt`: one regular expression per line, matched without regard to case. No restart is needed. For example, to drop a harmless recurring line from Fusion:
+
+```
+feed .* timed out
+```
+
+**Seeing the digest yourself:**
+
+```powershell
+docker exec log-digest python -I /app/log_digest.py once
 ```
 
 ### Updating Zeroclaw
@@ -494,6 +532,9 @@ git status
 - `README.md`
 - `gatus/config.yaml`
 - `zeroclaw-hardening.json`
+- `zeroclaw-log-digest.json`
+- `log-digest/log_digest.py`
+- `log-digest/ignore.txt`
 
 If you see `.env` or anything in `data/`, **stop** and fix `.gitignore` first. Then run:
 
@@ -603,6 +644,12 @@ Run `docker logs shiori --tail 30`.
 - **"account level is not sufficient":** the `assistant` account isn't an owner. Delete it and recreate it as an owner, then run `docker compose restart zeroclaw`.
 - **401 errors:** the password in `AGENTS.md` doesn't match the account.
 
+### The morning summary says it can't read the log digest
+
+1. Check the collector's log: `docker logs log-digest --tail 20`.
+2. "Connection refused" or similar means it can't reach `socket-proxy`. Run `docker compose up -d socket-proxy log-digest`.
+3. "Not allowed" or "blocked" from Zeroclaw means its allowlist is missing `log-digest`. Apply `zeroclaw-log-digest.json` again; see the AI assistant section.
+
 ### Anything else
 
 Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
@@ -630,6 +677,7 @@ Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
 ### Security notes
 
 - Docker Desktop makes these ports reachable from **any device on your home network**, and Dozzle and Gatus have **no login**. That's usually fine on a home network you trust.
+- `socket-proxy` holds the Docker socket but allows **read-only** container and log access, and it sits on an internal network that only `log-digest` can reach.
 - Remote access is through **Tailscale only**. Nothing is exposed to the internet.
 - Zeroclaw's secrets are stored encrypted in `data\zeroclaw`, and its Shiori password is in `AGENTS.md`, also under `data\`.
 - Other secrets live only in `.env`. `gatus\config.yaml` refers to them as `${TELEGRAM_BOT_TOKEN}` and `${TELEGRAM_CHAT_ID}`, so it's safe to commit.
