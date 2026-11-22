@@ -36,7 +36,7 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **Shiori** | Bookmark manager that saves a copy of each page | `localhost:8083` |
 | **Diun** | Sends a Telegram message when a container has an update | no page |
 | **Zeroclaw** | AI assistant on Telegram: saves links to Shiori, sends a 7 am homelab summary, answers questions | Telegram (dashboard at `localhost:42617`) |
-| **log-digest** | Filters the last 24 hours of container logs into a short list of new and recurring errors, for the 7 am summary | no page (`http://log-digest:8000/digest` inside Docker) |
+| **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data | no page (`/digest`, `/status`, `/speed` and `/weekly` at `http://log-digest:8000` inside Docker) |
 | **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs and Homepage read container status, and nothing else | no page |
 | **Homepage** | Start page with a tile for every app, live stats and running/stopped status | `localhost:8084` |
 | **Speedtest Tracker** | Tests your internet speed every 4 hours and graphs the history | `localhost:8085` |
@@ -124,7 +124,7 @@ Fill in what you have. Lines can stay blank until you reach the step that needs 
 | `HOMEPAGE_HOST` | This PC's Tailscale IP, used for the start page's links | `tailscale ip -4` |
 | `HOMEPAGE_ADGUARD_USER`, `HOMEPAGE_ADGUARD_PASSWORD` | Optional: AdGuard stats on the start page | Your AdGuard login |
 | `HOMEPAGE_JELLYFIN_KEY` | Optional: Jellyfin stats on the start page | Jellyfin → **Dashboard → API Keys** |
-| `HOMEPAGE_SPEEDTEST_KEY` | Optional: speed results on the start page | Speedtest Tracker → your profile → **API Tokens** |
+| `HOMEPAGE_SPEEDTEST_KEY` | Speed results on the start page, and the bot's speed answers and Sunday report | Speedtest Tracker → your profile → **API Tokens**, with **read** access to results |
 | `SPEEDTEST_APP_KEY` | Speedtest Tracker's encryption key. **Never change it after first start** | See [Speedtest Tracker](#speedtest-tracker) |
 
 Use no quotes and no spaces around `=`.
@@ -436,12 +436,12 @@ To change the time:
 2. Add it again with the command below, changing `"0 7 * * *"` (minute, hour). Paste it as one line:
 
 ```powershell
-docker compose run --rm zeroclaw cron add "0 7 * * *" "Morning homelab summary. Step 1: use http_request to GET http://gatus:8080/api/v1/endpoints/statuses and check each endpoint's newest result and any UNHEALTHY events in the last 24 hours. Step 2: use http_request to GET http://log-digest:8000/digest?commit=1 for container log errors from the last 24 hours. Write one short Telegram message. First line: Homelab: all good, or Homelab: N issues. Then one line per service that is down or had problems in Gatus, saying when. Then a Logs part with at most 5 bullets: container state problems first, then NEW items, then RECURRING items only if their count looks unusually high. For each bullet give the container name, the count and what the message says in plain words. Do not guess causes the message does not state. If there is nothing notable in the logs, write Logs: nothing new. No intro, no sign-off, at most 12 lines." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
+docker compose run --rm zeroclaw cron add "0 7 * * *" "Morning homelab summary. Use http_request to GET http://log-digest:8000/digest?commit=1. It starts with a SERVICES section from Gatus, followed by container log errors from the last 24 hours. Write one short Telegram message. First line: Homelab: all good, or Homelab: N issues. Then one line per service that is DOWN now or had problems, saying when. Then a Logs part with at most 5 bullets: container state problems first, then NEW items, then RECURRING items only if their count looks unusually high. For each bullet give the container name, the count and what the message says in plain words. Do not guess causes the message does not state. If there is nothing notable in the logs, write Logs: nothing new. No intro, no sign-off, at most 12 lines." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
 ```
 
 ### Log digest in the morning summary
 
-Every morning, the 7 am job reads Gatus **and** a digest of the last 24 hours of container logs, so it can catch services that are running but logging errors.
+Every morning, the 7 am job reads one compact digest. It starts with a few lines from Gatus (what's down now, and what failed and recovered in the last 24 hours), followed by the log errors. This catches services that are running but logging errors, and it keeps each request small: Gatus's raw status data is about 200 times larger than its summary.
 
 The AI never touches Docker. The chain is:
 
@@ -461,11 +461,23 @@ Docker logs → socket-proxy (read-only) → log-digest (filters) → Zeroclaw (
 
 **Asking about logs any time.** Message the bot "anything in the logs?" or "any errors in the last 6 hours?". These on-demand checks don't affect what the morning summary counts as new.
 
-This works because the end of `AGENTS.md` has this section. If you ever rebuild the bot, add it back:
+This works because `AGENTS.md` has these three sections. The **Homelab status** section replaces the older Gatus section. If you ever rebuild the bot, add them back:
 
 ```
+## Homelab status
+- GET http://log-digest:8000/status for a few lines saying what is down now and what
+  had problems in the last 24 hours (add ?hours=6 for a shorter window).
+- Never call Gatus directly; its raw data is far too large.
+
+## Internet speed
+- GET http://log-digest:8000/speed for the last 24 hours, or ?days=7 for the week (max 31).
+- Never call Speedtest Tracker directly.
+- Times in it are UTC; convert to Mountain time when you mention them.
+- Answer in 1-3 lines: median download/upload and ping. Mention slow tests only if
+  asked, or if there are several.
+
 ## Logs (log-digest)
-- GET http://log-digest:8000/digest for errors in the last 24 hours, or add ?hours=6 for a shorter window.
+- GET http://log-digest:8000/digest for service status plus log errors in the last 24 hours, or add ?hours=6 for a shorter window.
 - Never add commit=1; that is only for the 7 am job.
 - Summarise in a few bullets: container, count, what the message says. Don't guess causes the message doesn't state.
 ```
@@ -481,6 +493,18 @@ feed .* timed out
 ```powershell
 docker exec log-digest python -I /app/log_digest.py once
 ```
+
+### Internet speed questions and the Sunday report
+
+**Ask any time:** "How's my internet been?", "Was it slow last night?", "Speeds this week?". The bot asks log-digest for a few-line summary (median, slowest tests, failures). It never sees Speedtest Tracker's raw data or its token.
+
+**Sunday report** at 9:00 am Mountain time, with the week's speeds, outages and recurring errors in one message. To recreate it (stop Zeroclaw first; paste as one line):
+
+```powershell
+docker compose run --rm zeroclaw cron add "0 9 * * 0" "Weekly homelab report. Use http_request to GET http://log-digest:8000/weekly. It has SPEED, SERVICES and log sections for the last 7 days; times are UTC, so convert them to Mountain time. Write one Telegram message of at most 15 lines. Internet: median download, upload and ping, and in plain words whether slow tests followed a pattern such as evenings. Services: anything down now or that had outages this week, with when. Logs: at most 4 bullets for container state problems and the most frequent or new errors; skip harmless noise. End with one line giving one suggested action that the data clearly supports, or Nothing to do this week. Do not guess causes the data does not state. No intro, no sign-off." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
+```
+
+Both use the `HOMEPAGE_SPEEDTEST_KEY` token from `.env`, passed to log-digest. If the bot says no token is configured, fill that in and run `docker compose up -d log-digest`.
 
 ### Updating Zeroclaw
 
@@ -749,6 +773,10 @@ Run `docker logs shiori --tail 30`.
 
 - **"account level is not sufficient":** the `assistant` account isn't an owner. Delete it and recreate it as an owner, then run `docker compose restart zeroclaw`.
 - **401 errors:** the password in `AGENTS.md` doesn't match the account.
+
+### Speed answers say "HTTP 401" or "no token configured"
+
+`HOMEPAGE_SPEEDTEST_KEY` in `.env` is blank or wrong. It needs **read** access to results. Fix it, then run `docker compose up -d log-digest homepage`.
 
 ### The morning summary says it can't read the log digest
 

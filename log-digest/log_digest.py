@@ -13,7 +13,13 @@ HTTP endpoints (port 8000):
   GET /digest?commit=1   build a digest and record it as today's run (the 7 am job)
   GET /digest            build a digest without changing what counts as "new"
   GET /digest?hours=6    look at a different time window
+  GET /status            just the compact Gatus service summary (a few lines)
+  GET /speed?days=1      internet speed summary from Speedtest Tracker (days=1..31)
+  GET /weekly            services + speed + logs for the last 7 days (Sunday report)
   GET /health            returns "ok"
+
+The digest starts with a compact summary of Gatus (what's down now, what had
+problems in the window), so the AI never has to download Gatus's raw history.
 
 Standard library only, so it runs on the plain python:alpine image.
 """
@@ -25,6 +31,7 @@ import struct
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -36,6 +43,9 @@ MAX_CHARS = int(os.environ.get("MAX_CHARS", "6000"))
 MAX_GROUPS = int(os.environ.get("MAX_GROUPS", "20"))
 MAX_LINE = int(os.environ.get("MAX_LINE", "300"))
 PORT = int(os.environ.get("PORT", "8000"))
+GATUS_URL = os.environ.get("GATUS_URL", "http://gatus:8080").rstrip("/")
+SPEEDTEST_URL = os.environ.get("SPEEDTEST_URL", "http://speedtest-tracker").rstrip("/")
+SPEEDTEST_API_TOKEN = os.environ.get("SPEEDTEST_API_TOKEN", "").strip()
 STATE_FILE = os.environ.get("STATE_FILE", "/data/state.json")
 IGNORE_FILE = os.environ.get("IGNORE_FILE", "/app/ignore.txt")
 EXCLUDE_CONTAINERS = {
@@ -196,6 +206,179 @@ def parse_docker_time(value):
         return None
 
 
+def ago(dt, now):
+    secs = int((now - dt).total_seconds())
+    if secs < 90:
+        return "just now"
+    if secs < 5400:
+        return f"{secs // 60} min ago"
+    if secs < 172800:
+        return f"{secs // 3600} h ago"
+    return f"{secs // 86400} days ago"
+
+
+def gatus_summary(hours=WINDOW_HOURS):
+    """A few lines: which services are down now and which had problems in the window."""
+    now = datetime.now(timezone.utc)
+    window_start = now.timestamp() - hours * 3600
+    try:
+        req = urllib.request.Request(GATUS_URL + "/api/v1/endpoints/statuses", headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            endpoints = json.loads(resp.read())
+    except Exception as exc:
+        return [f"SERVICES: could not read Gatus ({exc})."]
+
+    down, flapped, up = [], [], 0
+    for ep in endpoints:
+        name = ep.get("name", "?")
+        if ep.get("group"):
+            name = f"{ep['group']} / {name}"
+        results = [r for r in ep.get("results") or [] if parse_docker_time(r.get("timestamp", ""))]
+        results.sort(key=lambda r: parse_docker_time(r["timestamp"]))
+        if not results:
+            continue
+        latest = results[-1]
+        events = [e for e in ep.get("events") or [] if parse_docker_time(e.get("timestamp", ""))]
+        events.sort(key=lambda e: parse_docker_time(e["timestamp"]))
+
+        if not latest.get("success", False):
+            since = None
+            for e in reversed(events):
+                if e.get("type") == "UNHEALTHY":
+                    since = parse_docker_time(e["timestamp"])
+                    break
+            errors = "; ".join((latest.get("errors") or [])[:1])
+            detail = f" ({errors[:120]})" if errors else ""
+            down.append(f"- DOWN now: {name}" + (f", failing since {ago(since, now)}" if since else "") + detail)
+            continue
+
+        up += 1
+        incidents = []
+        for i, e in enumerate(events):
+            t = parse_docker_time(e["timestamp"])
+            if e.get("type") != "UNHEALTHY" or t.timestamp() < window_start:
+                continue
+            recovered = next((parse_docker_time(x["timestamp"]) for x in events[i + 1 :] if x.get("type") == "HEALTHY"), None)
+            if recovered:
+                mins = max(1, int((recovered - t).total_seconds() // 60))
+                incidents.append(f"down {ago(t, now)} for about {mins} min")
+            else:
+                incidents.append(f"down {ago(t, now)}")
+        if incidents:
+            flapped.append(f"- {name}: " + ", ".join(incidents[-3:]) + (f" (+{len(incidents) - 3} more)" if len(incidents) > 3 else ""))
+
+    total = up + len(down)
+    head = f"SERVICES (Gatus): {total} checked, {up} up, {len(down)} down."
+    lines = [head] + down
+    if flapped:
+        span = f"{hours / 24:g} days" if hours >= 48 and hours % 24 == 0 else f"{hours:g} h"
+        lines.append(f"Had problems in the last {span} but are up now:")
+        lines += flapped
+    return lines
+
+
+def parse_any_time(value):
+    """Speedtest Tracker dates may be ISO with Z/offset or 'YYYY-MM-DD HH:MM:SS' (UTC)."""
+    if not value:
+        return None
+    v = value.strip().replace(" ", "T", 1)
+    if v.endswith("Z"):
+        v = v[:-1] + "+00:00"
+    if "." in v:
+        head, rest = v.split(".", 1)
+        frac = "".join(ch for ch in rest if ch.isdigit())[:6]
+        tz = rest[len("".join(ch for ch in rest if ch.isdigit())):]
+        v = f"{head}.{frac}{tz}" if frac else head + tz
+    try:
+        dt = datetime.fromisoformat(v)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _mbps(result, key):
+    bits = result.get(f"{key}_bits")
+    if isinstance(bits, (int, float)) and bits > 0:
+        return bits / 1e6
+    raw = result.get(key)
+    if isinstance(raw, (int, float)) and raw > 0:
+        return raw * 8 / 1e6  # Ookla reports bytes per second
+    return None
+
+
+def _median(values):
+    v = sorted(values)
+    n = len(v)
+    if not n:
+        return None
+    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+
+
+def speed_summary(days=1):
+    """A few lines summarising internet speed tests over the last `days` days."""
+    if not SPEEDTEST_API_TOKEN:
+        return ["SPEED: no Speedtest Tracker API token configured (set HOMEPAGE_SPEEDTEST_KEY in .env)."]
+    now = datetime.now(timezone.utc)
+    start = now.timestamp() - days * 86400
+    start_date = datetime.fromtimestamp(start - 86400, timezone.utc).strftime("%Y-%m-%d")
+    url = (f"{SPEEDTEST_URL}/api/v1/results?per.page=500&sort=-created_at"
+           f"&filter%5Bstart_at%5D={start_date}")
+    try:
+        req = urllib.request.Request(url, headers={
+            "Accept": "application/json",
+            "Authorization": f"Bearer {SPEEDTEST_API_TOKEN}",
+        })
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            payload = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        hint = " (token wrong or missing results:read)" if exc.code in (401, 403) else ""
+        return [f"SPEED: Speedtest Tracker returned HTTP {exc.code}{hint}."]
+    except Exception as exc:
+        return [f"SPEED: could not read Speedtest Tracker ({exc})."]
+
+    rows = []
+    for r in payload.get("data") or []:
+        t = parse_any_time(r.get("created_at"))
+        if not t or t.timestamp() < start:
+            continue
+        rows.append((t, r))
+    rows.sort(key=lambda x: x[0])
+    label = "24 h" if days == 1 else f"{days:g} days"
+    if not rows:
+        return [f"SPEED (last {label}): no tests found."]
+
+    ok = [(t, r) for t, r in rows if str(r.get("status", "completed")).lower() == "completed" and _mbps(r, "download")]
+    failed = len(rows) - len(ok)
+    lines = [f"SPEED (last {label}): {len(rows)} tests, {len(ok)} completed, {failed} failed."]
+    if ok:
+        downs = [_mbps(r, "download") for _, r in ok]
+        ups = [_mbps(r, "upload") or 0 for _, r in ok]
+        pings = [float(r.get("ping") or 0) for _, r in ok if r.get("ping") is not None]
+        lines.append(
+            f"- Download Mbps: median {_median(downs):.0f}, min {min(downs):.0f}, max {max(downs):.0f}"
+        )
+        lines.append(
+            f"- Upload Mbps: median {_median(ups):.0f}, min {min(ups):.0f}, max {max(ups):.0f}"
+        )
+        if pings:
+            lines.append(f"- Ping ms: median {_median(pings):.0f}, worst {max(pings):.0f}")
+        t, r = ok[-1]
+        lines.append(
+            f"- Latest: {_mbps(r, 'download'):.0f} down / {(_mbps(r, 'upload') or 0):.0f} up Mbps, "
+            f"ping {float(r.get('ping') or 0):.0f} ms, {ago(t, now)} ({t:%Y-%m-%d %H:%M} UTC)"
+        )
+        med = _median(downs)
+        slow = sorted([(d, t) for d, (t, _) in zip(downs, ok) if d < 0.6 * med])[:3]
+        if slow:
+            lines.append("- Slow tests (under 60% of median download): " + "; ".join(
+                f"{d:.0f} Mbps at {t:%a %H:%M} UTC" for d, t in slow
+            ))
+        unhealthy = [t for t, r in ok if r.get("healthy") is False]
+        if unhealthy:
+            lines.append(f"- {len(unhealthy)} test(s) below your Speedtest Tracker thresholds.")
+    return lines
+
+
 def load_state():
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
@@ -305,7 +488,7 @@ def build_digest(hours=WINDOW_HOURS, commit=False):
         key=lambda g: (not g["new"], g["level"] != "error", -g["count"]),
     )
 
-    lines = [
+    lines = gatus_summary(hours) + [""] + [
         f"Log digest for the last {hours:g} hours (generated {now:%Y-%m-%d %H:%M} UTC).",
         f"Containers checked: {len(checked)}. Distinct error/warning messages: {len(groups)} "
         f"in {len({g['container'] for g in groups.values()})} container(s).",
@@ -359,6 +542,26 @@ class Handler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(url.query)
         if url.path == "/health":
             return self._send(200, "ok")
+        if url.path == "/status":
+            try:
+                hours = min(max(float(q.get("hours", [WINDOW_HOURS])[0]), 0.5), 168)
+                return self._send(200, "\n".join(gatus_summary(hours)))
+            except Exception as exc:
+                return self._send(502, f"log-digest could not read Gatus: {exc}")
+        if url.path == "/speed":
+            try:
+                days = min(max(float(q.get("days", ["1"])[0]), 0.1), 31)
+                return self._send(200, "\n".join(speed_summary(days)))
+            except Exception as exc:
+                return self._send(502, f"log-digest could not build the speed summary: {exc}")
+        if url.path == "/weekly":
+            try:
+                parts = ["WEEKLY REPORT (last 7 days)", ""]
+                parts += speed_summary(7) + [""]
+                parts.append(build_digest(hours=168, commit=False))
+                return self._send(200, "\n".join(parts))
+            except Exception as exc:
+                return self._send(502, f"log-digest could not build the weekly report: {exc}")
         if url.path == "/digest":
             try:
                 hours = float(q.get("hours", [WINDOW_HOURS])[0])

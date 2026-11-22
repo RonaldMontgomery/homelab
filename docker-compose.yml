@@ -157,6 +157,7 @@ services:
       DOCKER_URL: http://socket-proxy:2375
       WINDOW_HOURS: 24
       MAX_CHARS: 6000
+      SPEEDTEST_API_TOKEN: ${HOMEPAGE_SPEEDTEST_KEY}   # same read-only token Homepage uses
     volumes:
       - ./log-digest:/app:ro
       - ./data/log-digest:/data
