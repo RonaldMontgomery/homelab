@@ -159,6 +159,8 @@ services:
       WINDOW_HOURS: 24
       MAX_CHARS: 6000
       SPEEDTEST_API_TOKEN: ${HOMEPAGE_SPEEDTEST_KEY}   # same read-only token Homepage uses
+      SHIORI_BOT_USER: ${SHIORI_BOT_USER}             # Shiori login used to save the bot's links
+      SHIORI_BOT_PASSWORD: ${SHIORI_BOT_PASSWORD}
     volumes:
       - ./log-digest:/app:ro
       - ./data/log-digest:/data

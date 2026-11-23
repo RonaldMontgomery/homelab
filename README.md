@@ -36,7 +36,7 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **Shiori** | Bookmark manager that saves a copy of each page | `localhost:8083` |
 | **Diun** | Sends a Telegram message when a container has an update | no page |
 | **Zeroclaw** | AI assistant on Telegram: saves links to Shiori, sends a 7 am homelab summary, answers questions | Telegram (dashboard at `localhost:42617`) |
-| **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data | no page (`/digest`, `/status`, `/history`, `/speed` and `/weekly` at `http://log-digest:8000` inside Docker) |
+| **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data | no page (`/digest`, `/status`, `/history`, `/speed`, `/weekly` and `/save` at `http://log-digest:8000` inside Docker) |
 | **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs and Homepage read container status, and nothing else | no page |
 | **Homepage** | Start page with a tile for every app, live stats and running/stopped status | `localhost:8084` |
 | **Speedtest Tracker** | Tests your internet speed every 4 hours and graphs the history | `localhost:8085` |
@@ -124,6 +124,7 @@ Fill in what you have. Lines can stay blank until you reach the step that needs 
 | `HOMEPAGE_HOST` | This PC's Tailscale IP, used for the start page's links | `tailscale ip -4` |
 | `HOMEPAGE_ADGUARD_USER`, `HOMEPAGE_ADGUARD_PASSWORD` | Optional: AdGuard stats on the start page | Your AdGuard login |
 | `HOMEPAGE_JELLYFIN_KEY` | Optional: Jellyfin stats on the start page | Jellyfin → **Dashboard → API Keys** |
+| `SHIORI_BOT_USER`, `SHIORI_BOT_PASSWORD` | Shiori login that log-digest uses to save the AI assistant's links. The account must be an **owner** | Create it in Shiori → **Settings → Accounts** |
 | `HOMEPAGE_SPEEDTEST_KEY` | Speed results on the start page, and the bot's speed answers and Sunday report | Speedtest Tracker → your profile → **API Tokens**, with **read** access to results |
 | `SPEEDTEST_APP_KEY` | Speedtest Tracker's encryption key. **Never change it after first start** | See [Speedtest Tracker](#speedtest-tracker) |
 
@@ -370,7 +371,7 @@ It uses its **own** Telegram bot, separate from the alerts bot.
 | Settings, API key and bot token | `data\zeroclaw\.zeroclaw\config.toml`. The key and token are stored encrypted. |
 | Encryption key for those secrets | `data\zeroclaw\.zeroclaw\.secret_key`. **Never share or commit it.** |
 | Instructions and personality | `data\zeroclaw\.zeroclaw\agents\5dollarluxebox\workspace\AGENTS.md` and `SOUL.md` |
-| Shiori login for the bot | Inside `AGENTS.md`. Uses a dedicated Shiori **owner** account named `assistant`. |
+| Shiori login for the bot | `SHIORI_BOT_USER` / `SHIORI_BOT_PASSWORD` in `.env`, used by log-digest. The AI never sees it. The account (`assistant`) must be a Shiori **owner**. |
 
 The agent is named `5dollarluxebox`. Commands that need an agent name use `-a 5dollarluxebox`.
 
@@ -378,11 +379,12 @@ The agent is named `5dollarluxebox`. Commands that need an agent name use `-a 5d
 
 Applied from `zeroclaw-hardening.json`:
 
-- **Web requests:** reaches only `gatus` and `shiori` inside Docker.
+- **Web requests:** reaches only `log-digest` inside Docker (applied from `zeroclaw-allowlist.json`). log-digest does the Gatus, Speedtest and Shiori work and returns short summaries.
 - **Turned off:** shell commands, writing files and the browser.
 - **Docker access:** none. There's no Docker socket, and the only folder it can see is `data\zeroclaw`.
 - **Limits:** 15 tool steps and 5 minutes per task, and 120 actions per hour.
 - **Telegram:** only paired accounts can use it.
+- **Saving links:** log-digest only saves public `http`/`https` pages. It refuses links to this PC or your home network, because Shiori downloads the page itself.
 - **Shiori:** the `assistant` account has to be an owner, because Shiori's read-only accounts can't add bookmarks. The worst a misbehaving bot could do is change bookmarks, so back up `data\`.
 
 ### Running Zeroclaw commands
@@ -461,13 +463,18 @@ Docker logs → socket-proxy (read-only) → log-digest (filters) → Zeroclaw (
 
 **Asking about logs any time.** Message the bot "anything in the logs?" or "any errors in the last 6 hours?". These on-demand checks don't affect what the morning summary counts as new.
 
-This works because `AGENTS.md` has these four sections. The **Homelab status** section replaces the older Gatus section. If you ever rebuild the bot, add them back:
+This works because `AGENTS.md` has these five sections. The **Homelab status** section replaces the older Gatus section. If you ever rebuild the bot, add them back:
 
 ```
 ## Homelab status
 - GET http://log-digest:8000/status for a few lines saying what is down now and what
   had problems in the last 24 hours (add ?hours=6 for a shorter window).
 - Never call Gatus directly; its raw data is far too large.
+
+## Saving links (Shiori)
+- POST http://log-digest:8000/save with JSON body {"url": "<the link>"}
+- Reply with exactly the line it returns ("Saved: ..." or "SAVE FAILED: ...").
+  Don't retry a failed save yourself; it already retried once.
 
 ## Service history
 - GET http://log-digest:8000/history?days=7 for uptime %, outages and response time of
@@ -784,10 +791,11 @@ Make sure the AdGuard **Rate limit** is `0` (**Settings → DNS settings**).
 
 ### The Zeroclaw bot can't save to Shiori
 
-Run `docker logs shiori --tail 30`.
-
-- **"account level is not sufficient":** the `assistant` account isn't an owner. Delete it and recreate it as an owner, then run `docker compose restart zeroclaw`.
-- **401 errors:** the password in `AGENTS.md` doesn't match the account.
+The bot replies with log-digest's message. Here's what each one means:
+- **"no Shiori login configured":** fill in `SHIORI_BOT_USER` and `SHIORI_BOT_PASSWORD` in `.env`, then run `docker compose up -d log-digest`.
+- **"Shiori rejected the bot's login":** the password in `.env` doesn't match the `assistant` account.
+- **"save step failed ... owner":** the `assistant` account isn't an owner. Delete it and recreate it as an owner, keeping the same password. Check `docker logs shiori --tail 30` for "account level is not sufficient".
+- **"links to ... can't be saved":** expected for links to your own network. Only public pages are saved.
 
 ### Speed answers say "HTTP 401" or "no token configured"
 
@@ -843,5 +851,5 @@ Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
 - Docker Desktop makes these ports reachable from **any device on your home network**, and Dozzle and Gatus have **no login**. That's usually fine on a home network you trust.
 - `socket-proxy` holds the Docker socket but allows **read-only** container and log access, and it sits on an internal network that only `log-digest` can reach.
 - Remote access is through **Tailscale only**. Nothing is exposed to the internet.
-- Zeroclaw's secrets are stored encrypted in `data\zeroclaw`, and its Shiori password is in `AGENTS.md`, also under `data\`.
+- Zeroclaw's secrets are stored encrypted in `data\zeroclaw`. The Shiori login it saves links with is in `.env`, and only log-digest uses it.
 - Other secrets live only in `.env`. `gatus\config.yaml` refers to them as `${TELEGRAM_BOT_TOKEN}` and `${TELEGRAM_CHAT_ID}`, so it's safe to commit.

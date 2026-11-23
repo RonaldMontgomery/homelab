@@ -17,6 +17,9 @@ HTTP endpoints (port 8000):
   GET /speed?days=1      internet speed summary from Speedtest Tracker (days=1..31)
   GET /history?days=7    uptime %, outages and response time per service (days=1..90)
   GET /history?service=jellyfin&days=30   the same for one service, listing each outage
+  POST /save {"url": "..."}   save (and archive) a link in Shiori; also GET /save?url=...
+                              The login happens here, so the AI never handles the
+                              Shiori password or session token.
   GET /weekly            services + speed + logs for the last 7 days (Sunday report)
   GET /health            returns "ok"
 
@@ -48,6 +51,9 @@ PORT = int(os.environ.get("PORT", "8000"))
 GATUS_URL = os.environ.get("GATUS_URL", "http://gatus:8080").rstrip("/")
 SPEEDTEST_URL = os.environ.get("SPEEDTEST_URL", "http://speedtest-tracker").rstrip("/")
 SPEEDTEST_API_TOKEN = os.environ.get("SPEEDTEST_API_TOKEN", "").strip()
+SHIORI_URL = os.environ.get("SHIORI_URL", "http://shiori:8080").rstrip("/")
+SHIORI_USER = os.environ.get("SHIORI_BOT_USER", "").strip()
+SHIORI_PASSWORD = os.environ.get("SHIORI_BOT_PASSWORD", "")
 STATE_FILE = os.environ.get("STATE_FILE", "/data/state.json")
 IGNORE_FILE = os.environ.get("IGNORE_FILE", "/app/ignore.txt")
 EXCLUDE_CONTAINERS = {
@@ -481,6 +487,85 @@ def gatus_history(days=7, service=None):
     return lines
 
 
+_shiori_token = {"value": None, "at": 0.0}
+_shiori_lock = threading.Lock()
+
+
+def _shiori_request(path, body, token=None, timeout=30):
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(SHIORI_URL + path, data=json.dumps(body).encode(), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else {}
+
+
+def _shiori_login(force=False):
+    with _shiori_lock:
+        if not force and _shiori_token["value"] and time.time() - _shiori_token["at"] < 3600:
+            return _shiori_token["value"]
+        data = _shiori_request("/api/v1/auth/login",
+                               {"username": SHIORI_USER, "password": SHIORI_PASSWORD, "remember_me": True})
+        msg = data.get("message") if isinstance(data.get("message"), dict) else data
+        token = msg.get("token")
+        if not token:
+            raise RuntimeError("login response had no token")
+        _shiori_token.update(value=token, at=time.time())
+        return token
+
+
+def _check_url(url):
+    """Only real public web pages: Shiori fetches the page itself, so don't let it
+    be pointed at services inside the homelab."""
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return "that doesn't look like a link"
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "only http:// and https:// links can be saved"
+    host = parts.hostname.lower()
+    if host in ("localhost",) or "." not in host or host.endswith((".local", ".internal", ".lan", ".home.arpa")):
+        return "links to this PC or the home network can't be saved"
+    if IPV4_RE.fullmatch(host):
+        a, b = (int(x) for x in host.split(".")[:2])
+        if a in (10, 127, 0) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254) or (a == 100 and 64 <= b <= 127):
+            return "links to private network addresses can't be saved"
+    if ":" in host:
+        return "links to raw IPv6 addresses can't be saved"
+    return None
+
+
+def shiori_save(url):
+    if not SHIORI_USER or not SHIORI_PASSWORD:
+        return 503, "SAVE FAILED: no Shiori login configured for log-digest (set SHIORI_BOT_USER and SHIORI_BOT_PASSWORD in .env)."
+    problem = _check_url(url or "")
+    if problem:
+        return 400, f"SAVE FAILED: {problem}."
+    url = url.strip()
+    body = {"url": url, "createArchive": True, "public": 0, "tags": [], "title": "", "excerpt": ""}
+    last_error = None
+    for attempt in (1, 2):
+        stage = "login"
+        try:
+            token = _shiori_login(force=(attempt == 2))
+            stage = "save"
+            saved = _shiori_request("/api/bookmarks", body, token=token, timeout=150)
+            title = (saved.get("title") or "").strip() if isinstance(saved, dict) else ""
+            return 200, f"Saved: {title or url}"
+        except urllib.error.HTTPError as exc:
+            last_error = f"{stage} step returned HTTP {exc.code}"
+            if stage == "login" and 400 <= exc.code < 500:
+                return 502, "SAVE FAILED: Shiori rejected the bot's login (check SHIORI_BOT_USER/PASSWORD in .env)."
+        except Exception as exc:  # Shiori drops the connection when it panics
+            last_error = f"{stage} step failed ({exc.__class__.__name__}: {exc})"
+        _shiori_token.update(value=None, at=0.0)  # retry once with a fresh login
+    hint = ""
+    if last_error and last_error.startswith("save"):
+        hint = " If this keeps happening, check that Shiori's 'assistant' account is an owner, and look at: docker logs shiori --tail 30"
+    return 502, f"SAVE FAILED: {last_error}.{hint}"
+
+
 def load_state():
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
@@ -663,6 +748,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, "\n".join(gatus_history(days, service)))
             except Exception as exc:
                 return self._send(502, f"log-digest could not build the history: {exc}")
+        if url.path == "/save":
+            code, text = shiori_save(q.get("url", [""])[0])
+            return self._send(code, text)
         if url.path == "/weekly":
             try:
                 parts = ["WEEKLY REPORT (last 7 days)", ""]
@@ -680,6 +768,23 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # report, don't crash the server
                 return self._send(502, f"log-digest could not read Docker logs: {exc}")
         return self._send(404, "not found")
+
+    def do_POST(self):
+        url = urllib.parse.urlparse(self.path)
+        if url.path != "/save":
+            return self._send(404, "not found")
+        try:
+            length = min(int(self.headers.get("Content-Length") or 0), 65536)
+            raw = self.rfile.read(length).decode("utf-8", "replace")
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            if "json" in ctype or raw.lstrip().startswith("{"):
+                link = (json.loads(raw or "{}") or {}).get("url", "")
+            else:
+                link = urllib.parse.parse_qs(raw).get("url", [raw])[0]
+        except Exception:
+            return self._send(400, 'SAVE FAILED: send JSON like {"url": "https://example.com"}.')
+        code, text = shiori_save(link)
+        return self._send(code, text)
 
     def log_message(self, fmt, *args):
         print("[log-digest] " + fmt % args, flush=True)

@@ -1,0 +1,4 @@
+[
+  { "op": "add", "path": "/http_request/allowed_domains", "value": ["log-digest"] },
+  { "op": "add", "path": "/http_request/allowed_private_hosts", "value": ["log-digest"] }
+]
