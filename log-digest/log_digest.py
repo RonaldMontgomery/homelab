@@ -15,6 +15,8 @@ HTTP endpoints (port 8000):
   GET /digest?hours=6    look at a different time window
   GET /status            just the compact Gatus service summary (a few lines)
   GET /speed?days=1      internet speed summary from Speedtest Tracker (days=1..31)
+  GET /history?days=7    uptime %, outages and response time per service (days=1..90)
+  GET /history?service=jellyfin&days=30   the same for one service, listing each outage
   GET /weekly            services + speed + logs for the last 7 days (Sunday report)
   GET /health            returns "ok"
 
@@ -379,6 +381,106 @@ def speed_summary(days=1):
     return lines
 
 
+def _fetch_gatus():
+    req = urllib.request.Request(GATUS_URL + "/api/v1/endpoints/statuses", headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read())
+
+
+def _outages(events, now):
+    """List of (start, end_or_None) down periods from Gatus events, oldest first."""
+    evs = sorted(
+        [(parse_docker_time(e.get("timestamp", "")), e.get("type")) for e in events or []],
+        key=lambda x: x[0] or now,
+    )
+    out, start = [], None
+    for t, typ in evs:
+        if t is None:
+            continue
+        if typ == "UNHEALTHY" and start is None:
+            start = t
+        elif typ in ("HEALTHY", "START") and start is not None:
+            out.append((start, t))
+            start = None
+    if start is not None:
+        out.append((start, None))
+    return out
+
+
+def _fmt_dur(seconds):
+    m = int(seconds // 60)
+    if m < 1:
+        return "under 1 min"
+    if m < 120:
+        return f"{m} min"
+    h = m / 60
+    return f"{h:.1f} h" if h < 48 else f"{h / 24:.1f} days"
+
+
+def gatus_history(days=7, service=None):
+    now = datetime.now(timezone.utc)
+    win_start = now.timestamp() - days * 86400
+    try:
+        endpoints = _fetch_gatus()
+    except Exception as exc:
+        return [f"HISTORY: could not read Gatus ({exc})."]
+
+    if service:
+        needle = service.lower().strip()
+        endpoints = [e for e in endpoints
+                     if needle in (e.get("name", "") + " " + (e.get("group") or "")).lower()]
+        if not endpoints:
+            return [f"HISTORY: no service matching '{service}'."]
+
+    span = f"{days:g} day" + ("" if days == 1 else "s")
+    lines = [f"HISTORY (last {span}):"]
+    oldest_seen = None
+    for ep in sorted(endpoints, key=lambda e: ((e.get("group") or ""), e.get("name", ""))):
+        name = ep.get("name", "?") + (f" ({ep['group']})" if ep.get("group") else "")
+        events = ep.get("events") or []
+        times = [parse_docker_time(e.get("timestamp", "")) for e in events]
+        times = [t for t in times if t]
+        cover_start = max(win_start, min(times).timestamp()) if times else win_start
+        if times:
+            oldest_seen = min(times) if oldest_seen is None else min(oldest_seen, min(times))
+        covered = max(1.0, now.timestamp() - cover_start)
+
+        down_secs, in_window = 0.0, []
+        for start, end in _outages(events, now):
+            s_ts = start.timestamp()
+            e_ts = (end or now).timestamp()
+            lo, hi = max(s_ts, cover_start), min(e_ts, now.timestamp())
+            if hi > lo:
+                down_secs += hi - lo
+                in_window.append((start, end))
+        uptime = 100.0 * (1 - down_secs / covered)
+
+        results = [r for r in ep.get("results") or [] if parse_docker_time(r.get("timestamp", ""))]
+        durs = [r.get("duration", 0) / 1e6 for r in results if isinstance(r.get("duration"), (int, float))]
+        avg_ms = f", avg response {sum(durs) / len(durs):.0f} ms" if durs else ""
+        latest_ok = None
+        if results:
+            latest_ok = max(results, key=lambda r: parse_docker_time(r["timestamp"])).get("success")
+        state = "DOWN now" if latest_ok is False else "up"
+
+        uptime_txt = "100%" if down_secs == 0 else f"{uptime:.2f}%"
+        summary = f"- {name}: {state}, uptime {uptime_txt}, {len(in_window)} outage(s){avg_ms}"
+        if in_window and not service:
+            s0, e0 = in_window[-1]
+            summary += f"; last {ago(s0, now)}" + (f" for {_fmt_dur((e0 - s0).total_seconds())}" if e0 else ", still down")
+        lines.append(summary)
+        if service:
+            for s0, e0 in in_window[-10:]:
+                dur = _fmt_dur(((e0 or now) - s0).total_seconds())
+                lines.append(f"    down {s0:%a %Y-%m-%d %H:%M} UTC ({ago(s0, now)}) for {dur}" + ("" if e0 else ", still down"))
+            if len(in_window) > 10:
+                lines.append(f"    (+{len(in_window) - 10} earlier outages)")
+
+    if oldest_seen and oldest_seen.timestamp() > win_start + 3600:
+        lines.append(f"Note: Gatus history only goes back {ago(oldest_seen, now).replace(' ago', '')}, so figures cover that period, not the full {span}.")
+    return lines
+
+
 def load_state():
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
@@ -554,6 +656,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, "\n".join(speed_summary(days)))
             except Exception as exc:
                 return self._send(502, f"log-digest could not build the speed summary: {exc}")
+        if url.path == "/history":
+            try:
+                days = min(max(float(q.get("days", ["7"])[0]), 0.05), 90)
+                service = q.get("service", [None])[0]
+                return self._send(200, "\n".join(gatus_history(days, service)))
+            except Exception as exc:
+                return self._send(502, f"log-digest could not build the history: {exc}")
         if url.path == "/weekly":
             try:
                 parts = ["WEEKLY REPORT (last 7 days)", ""]

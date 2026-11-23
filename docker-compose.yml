@@ -64,6 +64,7 @@ services:
       - "8081:8080"
     volumes:
       - ./gatus:/config
+      - ./data/gatus:/data   # history database (survives restarts, backed up by Backrest)
     environment:   # used by the Telegram alerts in gatus/config.yaml
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID}

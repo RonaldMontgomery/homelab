@@ -36,7 +36,7 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **Shiori** | Bookmark manager that saves a copy of each page | `localhost:8083` |
 | **Diun** | Sends a Telegram message when a container has an update | no page |
 | **Zeroclaw** | AI assistant on Telegram: saves links to Shiori, sends a 7 am homelab summary, answers questions | Telegram (dashboard at `localhost:42617`) |
-| **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data | no page (`/digest`, `/status`, `/speed` and `/weekly` at `http://log-digest:8000` inside Docker) |
+| **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data | no page (`/digest`, `/status`, `/history`, `/speed` and `/weekly` at `http://log-digest:8000` inside Docker) |
 | **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs and Homepage read container status, and nothing else | no page |
 | **Homepage** | Start page with a tile for every app, live stats and running/stopped status | `localhost:8084` |
 | **Speedtest Tracker** | Tests your internet speed every 4 hours and graphs the history | `localhost:8085` |
@@ -461,13 +461,19 @@ Docker logs → socket-proxy (read-only) → log-digest (filters) → Zeroclaw (
 
 **Asking about logs any time.** Message the bot "anything in the logs?" or "any errors in the last 6 hours?". These on-demand checks don't affect what the morning summary counts as new.
 
-This works because `AGENTS.md` has these three sections. The **Homelab status** section replaces the older Gatus section. If you ever rebuild the bot, add them back:
+This works because `AGENTS.md` has these four sections. The **Homelab status** section replaces the older Gatus section. If you ever rebuild the bot, add them back:
 
 ```
 ## Homelab status
 - GET http://log-digest:8000/status for a few lines saying what is down now and what
   had problems in the last 24 hours (add ?hours=6 for a shorter window).
 - Never call Gatus directly; its raw data is far too large.
+
+## Service history
+- GET http://log-digest:8000/history?days=7 for uptime %, outages and response time of
+  every service (days up to 90).
+- For one service add &service=<name>, e.g. ?service=jellyfin&days=30, to list each outage.
+- Times are UTC; convert to Mountain time. Answer in a few lines.
 
 ## Internet speed
 - GET http://log-digest:8000/speed for the last 24 hours, or ?days=7 for the week (max 31).
@@ -493,6 +499,15 @@ feed .* timed out
 ```powershell
 docker exec log-digest python -I /app/log_digest.py once
 ```
+
+### Service history questions
+
+Ask things like "What was Jellyfin's uptime this month?", "When was Shiori last down?" or "Any outages this week?". The bot asks log-digest's `/history` summary, which gives per service:
+- uptime %
+- the number of outages, and when and how long each was
+- average response time
+
+**History is kept on disk.** Gatus stores it in `data\gatus\data.db`, so it survives restarts and is included in Backrest's backups. It keeps up to 1,000 up/down changes per service, which is roughly a year. History only starts from when storage was turned on. Until then, answers include a note saying how far back the data goes.
 
 ### Internet speed questions and the Sunday report
 
@@ -659,7 +674,7 @@ GitHub only holds the **setup**. Your **data** lives in `C:\repos\homelab\data`,
 
 - AdGuard settings and query history
 - Beszel history and keys
-- Gatus history
+- Gatus history (`data\gatus\data.db`)
 - Fusion feeds
 - Shiori bookmarks and archived pages
 - Diun's record of current versions

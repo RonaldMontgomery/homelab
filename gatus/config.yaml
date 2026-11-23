@@ -1,3 +1,10 @@
+# Keep history in a database file so it survives restarts (default is memory only).
+storage:
+  type: sqlite
+  path: /data/data.db
+  maximum-number-of-results: 100   # per service; the default
+  maximum-number-of-events: 1000   # up/down changes per service (default 50), about a year
+
 # Telegram settings come from .env (passed in via docker-compose.yml),
 # so no secrets live in this file and it's safe to commit to GitHub.
 alerting:
