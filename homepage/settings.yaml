@@ -14,6 +14,9 @@ layout:
   Media & reading:
     style: row
     columns: 3
+  Home:
+    style: row
+    columns: 3
   System:
     style: row
     columns: 3

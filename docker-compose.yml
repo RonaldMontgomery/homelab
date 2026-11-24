@@ -241,6 +241,55 @@ services:
     volumes:
       - ./data/speedtest-tracker:/config
 
+  # --- Room sensors (Govee via ESP32) ---------------------------------------
+  # mosquitto: message broker the ESP32 sends Bluetooth sensor readings to.
+  # Reachable on your home network (the ESP32 needs it), login required.
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    environment:
+      MQTT_USER: ${MQTT_USER}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+    # Build the password file from .env at every start, then run the broker.
+    command:
+      - sh
+      - -c
+      - >
+        mosquitto_passwd -c -b /tmp/mosquitto_passwd "$$MQTT_USER" "$$MQTT_PASSWORD" &&
+        chown mosquitto:mosquitto /tmp/mosquitto_passwd && chmod 0700 /tmp/mosquitto_passwd &&
+        exec mosquitto -c /mosquitto/config/mosquitto.conf
+    volumes:
+      - ./mosquitto:/mosquitto/config:ro
+
+  # climate: turns sensor readings into history, summaries and Telegram alerts.
+  # Sensor names: ./climate/sensors.txt. Alert thresholds: below.
+  climate:
+    image: python:3.12-alpine
+    container_name: climate
+    restart: unless-stopped
+    command: ["python", "-u", "-I", "/app/climate.py"]
+    environment:
+      TZ: ${TZ}
+      MQTT_HOST: mosquitto
+      MQTT_USER: ${MQTT_USER}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}   # alerts go through the alerts bot
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID}
+      HUMIDITY_HIGH: 60     # % RH; above this for ALERT_MINUTES -> alert (mold risk)
+      HUMIDITY_LOW: 25      # % RH; below this -> alert (very dry)
+      TEMP_LOW_F: 55        # deg F; below this -> alert (heating problem?)
+      TEMP_HIGH_F: 85       # deg F
+      ALERT_MINUTES: 15     # how long a reading must stay out of range before alerting
+      STALE_MINUTES: 30     # sensor counts as offline after this long without a reading
+    volumes:
+      - ./climate:/app:ro
+      - ./data/climate:/data
+    depends_on:
+      - mosquitto
+
 networks:
   docker-api:
     internal: true   # no internet, and only socket-proxy and log-digest are on it

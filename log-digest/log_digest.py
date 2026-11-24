@@ -20,7 +20,8 @@ HTTP endpoints (port 8000):
   POST /save {"url": "..."}   save (and archive) a link in Shiori; also GET /save?url=...
                               The login happens here, so the AI never handles the
                               Shiori password or session token.
-  GET /weekly            services + speed + logs for the last 7 days (Sunday report)
+  GET /weekly            services + speed + climate + logs for the last 7 days (Sunday report)
+  GET /climate?hours=24  room temperature/humidity summary from the climate collector
   GET /health            returns "ok"
 
 The digest starts with a compact summary of Gatus (what's down now, what had
@@ -32,6 +33,7 @@ Standard library only, so it runs on the plain python:alpine image.
 import json
 import os
 import re
+import socket
 import struct
 import sys
 import threading
@@ -52,6 +54,7 @@ GATUS_URL = os.environ.get("GATUS_URL", "http://gatus:8080").rstrip("/")
 SPEEDTEST_URL = os.environ.get("SPEEDTEST_URL", "http://speedtest-tracker").rstrip("/")
 SPEEDTEST_API_TOKEN = os.environ.get("SPEEDTEST_API_TOKEN", "").strip()
 SHIORI_URL = os.environ.get("SHIORI_URL", "http://shiori:8080").rstrip("/")
+CLIMATE_URL = os.environ.get("CLIMATE_URL", "http://climate:8000").rstrip("/")
 SHIORI_USER = os.environ.get("SHIORI_BOT_USER", "").strip()
 SHIORI_PASSWORD = os.environ.get("SHIORI_BOT_PASSWORD", "")
 STATE_FILE = os.environ.get("STATE_FILE", "/data/state.json")
@@ -566,6 +569,20 @@ def shiori_save(url):
     return 502, f"SAVE FAILED: {last_error}.{hint}"
 
 
+def climate_lines(hours=24):
+    """Room sensor summary from the climate collector; quiet if it isn't installed."""
+    try:
+        with urllib.request.urlopen(f"{CLIMATE_URL}/climate?hours={hours:g}", timeout=10) as resp:
+            text = resp.read().decode("utf-8", "replace").strip()
+    except urllib.error.URLError as exc:
+        if isinstance(getattr(exc, "reason", None), socket.gaierror):
+            return []  # no climate container: leave the section out
+        return [f"CLIMATE: collector not reachable ({exc})."]
+    except Exception as exc:
+        return [f"CLIMATE: collector not reachable ({exc})."]
+    return text.splitlines()
+
+
 def load_state():
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
@@ -675,7 +692,8 @@ def build_digest(hours=WINDOW_HOURS, commit=False):
         key=lambda g: (not g["new"], g["level"] != "error", -g["count"]),
     )
 
-    lines = gatus_summary(hours) + [""] + [
+    clim = climate_lines(hours)
+    lines = gatus_summary(hours) + ([""] + clim if clim else []) + [""] + [
         f"Log digest for the last {hours:g} hours (generated {now:%Y-%m-%d %H:%M} UTC).",
         f"Containers checked: {len(checked)}. Distinct error/warning messages: {len(groups)} "
         f"in {len({g['container'] for g in groups.values()})} container(s).",
@@ -751,6 +769,12 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/save":
             code, text = shiori_save(q.get("url", [""])[0])
             return self._send(code, text)
+        if url.path == "/climate":
+            try:
+                hours = min(max(float(q.get("hours", ["24"])[0]), 0.5), 720)
+            except ValueError:
+                hours = 24
+            return self._send(200, "\n".join(climate_lines(hours) or ["CLIMATE: no climate collector installed."]))
         if url.path == "/weekly":
             try:
                 parts = ["WEEKLY REPORT (last 7 days)", ""]

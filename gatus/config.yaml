@@ -101,6 +101,23 @@ endpoints:
     alerts:
       - type: telegram
 
+  - name: Climate sensors
+    url: "http://climate:8000/fresh"   # fails if a named sensor or the ESP32 goes quiet
+    interval: 5m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+        description: "A room sensor (or the ESP32) stopped reporting"
+
+  - name: MQTT broker
+    url: "tcp://mosquitto:1883"
+    interval: 5m
+    conditions:
+      - "[CONNECTED] == true"
+    alerts:
+      - type: telegram
+
   # Jellyfin runs on Windows itself, not in Docker, so reach it via host.docker.internal
   - name: Jellyfin
     group: Windows host

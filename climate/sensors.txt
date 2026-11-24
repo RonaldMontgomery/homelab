@@ -1,0 +1,14 @@
+# Name your Govee sensors here: one per line, "MAC address = Name".
+# Only named sensors get alerts and appear on Homepage, so neighbours' sensors are ignored.
+#
+# To find a sensor's MAC address, either:
+#   - look on the sensor's back label or in the Govee app (device settings), or
+#   - ask the assistant "which climate sensors can you hear?" once the ESP32 is running;
+#     unnamed sensors are listed with their current reading, so warm one in your hand to
+#     see which is which.
+#
+# No restart needed after editing; the file is re-read on every request.
+#
+# Examples (replace with your sensors' addresses):
+# A4:C1:38:12:34:56 = Hallway
+# A4:C1:38:65:43:21 = Room

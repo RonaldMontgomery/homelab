@@ -78,6 +78,23 @@
         server: my-docker
         container: shiori
 
+- Home:
+    - Room sensors:
+        icon: mdi-thermometer
+        description: Govee sensors via the ESP32
+        server: my-docker
+        container: climate
+        widget:
+          type: customapi
+          url: http://climate:8000/homepage
+          refreshInterval: 60000
+          # field = the sensor's name from climate/sensors.txt, lower-case, spaces as _
+          mappings:
+            - field: hallway
+              label: Hallway
+            - field: room
+              label: Room
+
 - System:
     - Backrest:
         icon: mdi-backup-restore

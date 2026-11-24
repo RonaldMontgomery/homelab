@@ -14,6 +14,7 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 - [AI assistant (Zeroclaw)](#ai-assistant-zeroclaw)
 - [Start page (Homepage)](#start-page-homepage)
 - [Speedtest Tracker](#speedtest-tracker)
+- [Room sensors (Govee + ESP32)](#room-sensors-govee--esp32)
 - [Day-to-day use](#day-to-day-use)
 - [Saving changes to GitHub](#saving-changes-to-github)
 - [Backups](#backups)
@@ -37,6 +38,8 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **Diun** | Sends a Telegram message when a container has an update | no page |
 | **Zeroclaw** | AI assistant on Telegram: saves links to Shiori, sends a 7 am homelab summary, answers questions | Telegram (dashboard at `localhost:42617`) |
 | **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data | no page (`/digest`, `/status`, `/history`, `/speed`, `/weekly` and `/save` at `http://log-digest:8000` inside Docker) |
+| **Mosquitto** | Message broker the ESP32 sends room-sensor readings to (login required) | no page (port 1883 on your home network) |
+| **climate** | Turns Govee sensor readings into history, summaries and Telegram alerts | no page (`http://climate:8000` inside Docker) |
 | **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs and Homepage read container status, and nothing else | no page |
 | **Homepage** | Start page with a tile for every app, live stats and running/stopped status | `localhost:8084` |
 | **Speedtest Tracker** | Tests your internet speed every 4 hours and graphs the history | `localhost:8085` |
@@ -61,6 +64,10 @@ C:\repos\homelab\
 ├── gatus\
 │   └── config.yaml      # Gatus checks and alert settings
 ├── homepage\             # start page layout (tiles, widgets); no secrets
+├── mosquitto\            # MQTT broker settings
+├── climate\
+│   ├── climate.py       # room-sensor collector
+│   └── sensors.txt      # which sensor is which room
 ├── data\                # created automatically; all app data (NOT committed)
 └── backups\             # only used if BACKUP_DIR is blank (NOT committed)
 ```
@@ -124,6 +131,7 @@ Fill in what you have. Lines can stay blank until you reach the step that needs 
 | `HOMEPAGE_HOST` | This PC's Tailscale IP, used for the start page's links | `tailscale ip -4` |
 | `HOMEPAGE_ADGUARD_USER`, `HOMEPAGE_ADGUARD_PASSWORD` | Optional: AdGuard stats on the start page | Your AdGuard login |
 | `HOMEPAGE_JELLYFIN_KEY` | Optional: Jellyfin stats on the start page | Jellyfin → **Dashboard → API Keys** |
+| `MQTT_USER`, `MQTT_PASSWORD` | Broker login for the ESP32 and the climate collector | Choose your own; enter the same in the ESP32's setup portal |
 | `SHIORI_BOT_USER`, `SHIORI_BOT_PASSWORD` | Shiori login that log-digest uses to save the AI assistant's links. The account must be an **owner** | Create it in Shiori → **Settings → Accounts** |
 | `HOMEPAGE_SPEEDTEST_KEY` | Speed results on the start page, and the bot's speed answers and Sunday report | Speedtest Tracker → your profile → **API Tokens**, with **read** access to results |
 | `SPEEDTEST_APP_KEY` | Speedtest Tracker's encryption key. **Never change it after first start** | See [Speedtest Tracker](#speedtest-tracker) |
@@ -438,7 +446,7 @@ To change the time:
 2. Add it again with the command below, changing `"0 7 * * *"` (minute, hour). Paste it as one line:
 
 ```powershell
-docker compose run --rm zeroclaw cron add "0 7 * * *" "Morning homelab summary. Use http_request to GET http://log-digest:8000/digest?commit=1. It starts with a SERVICES section from Gatus, followed by container log errors from the last 24 hours. Write one short Telegram message. First line: Homelab: all good, or Homelab: N issues. Then one line per service that is DOWN now or had problems, saying when. Then a Logs part with at most 5 bullets: container state problems first, then NEW items, then RECURRING items only if their count looks unusually high. For each bullet give the container name, the count and what the message says in plain words. Do not guess causes the message does not state. If there is nothing notable in the logs, write Logs: nothing new. No intro, no sign-off, at most 12 lines." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
+docker compose run --rm zeroclaw cron add "0 7 * * *" "Morning homelab summary. Use http_request to GET http://log-digest:8000/digest?commit=1. It starts with a SERVICES section from Gatus and, if present, a CLIMATE section from the room sensors, followed by container log errors from the last 24 hours. Write one short Telegram message. First line: Homelab: all good, or Homelab: N issues. Then one line per service that is DOWN now or had problems, saying when. Then one line for climate: each room's temperature and humidity now, plus any ALERT or OFFLINE sensor. Then a Logs part with at most 5 bullets: container state problems first, then NEW items, then RECURRING items only if their count looks unusually high. For each bullet give the container name, the count and what the message says in plain words. Do not guess causes the message does not state. If there is nothing notable in the logs, write Logs: nothing new. No intro, no sign-off, at most 14 lines." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
 ```
 
 ### Log digest in the morning summary
@@ -463,7 +471,7 @@ Docker logs → socket-proxy (read-only) → log-digest (filters) → Zeroclaw (
 
 **Asking about logs any time.** Message the bot "anything in the logs?" or "any errors in the last 6 hours?". These on-demand checks don't affect what the morning summary counts as new.
 
-This works because `AGENTS.md` has these five sections. The **Homelab status** section replaces the older Gatus section. If you ever rebuild the bot, add them back:
+This works because `AGENTS.md` has these six sections. The **Homelab status** section replaces the older Gatus section. If you ever rebuild the bot, add them back:
 
 ```
 ## Homelab status
@@ -481,6 +489,12 @@ This works because `AGENTS.md` has these five sections. The **Homelab status** s
   every service (days up to 90).
 - For one service add &service=<name>, e.g. ?service=jellyfin&days=30, to list each outage.
 - Times are UTC; convert to Mountain time. Answer in a few lines.
+
+## Room climate
+- GET http://log-digest:8000/climate for each room's temperature and humidity now and over
+  the last 24 hours (?hours=168 for the week). Temperatures are in °F.
+- Answer in 1-3 lines. It also lists unnamed sensors it can hear, with their MAC
+  addresses, if the owner asks which sensors are around.
 
 ## Internet speed
 - GET http://log-digest:8000/speed for the last 24 hours, or ?days=7 for the week (max 31).
@@ -523,7 +537,7 @@ Ask things like "What was Jellyfin's uptime this month?", "When was Shiori last 
 **Sunday report** at 9:00 am Mountain time, with the week's speeds, outages and recurring errors in one message. To recreate it (stop Zeroclaw first; paste as one line):
 
 ```powershell
-docker compose run --rm zeroclaw cron add "0 9 * * 0" "Weekly homelab report. Use http_request to GET http://log-digest:8000/weekly. It has SPEED, SERVICES and log sections for the last 7 days; times are UTC, so convert them to Mountain time. Write one Telegram message of at most 15 lines. Internet: median download, upload and ping, and in plain words whether slow tests followed a pattern such as evenings. Services: anything down now or that had outages this week, with when. Logs: at most 4 bullets for container state problems and the most frequent or new errors; skip harmless noise. End with one line giving one suggested action that the data clearly supports, or Nothing to do this week. Do not guess causes the data does not state. No intro, no sign-off." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
+docker compose run --rm zeroclaw cron add "0 9 * * 0" "Weekly homelab report. Use http_request to GET http://log-digest:8000/weekly. It has SPEED, SERVICES, CLIMATE and log sections for the last 7 days; times are UTC, so convert them to Mountain time. Write one Telegram message of at most 17 lines. Internet: median download, upload and ping, and in plain words whether slow tests followed a pattern such as evenings. Services: anything down now or that had outages this week, with when. Climate: each room's temperature and humidity range this week and any alerts. Logs: at most 4 bullets for container state problems and the most frequent or new errors; skip harmless noise. End with one line giving one suggested action that the data clearly supports, or Nothing to do this week. Do not guess causes the data does not state. No intro, no sign-off." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
 ```
 
 Both use the `HOMEPAGE_SPEEDTEST_KEY` token from `.env`, passed to log-digest. If the bot says no token is configured, fill that in and run `docker compose up -d log-digest`.
@@ -583,6 +597,77 @@ Runs an internet speed test every 4 hours (at :17 past) and keeps the history. I
 **Don't change `SPEEDTEST_APP_KEY` later.** It encrypts stored settings, and changing it makes the app unusable until you restore the old key.
 
 **Data use:** each test downloads and uploads for about 10–20 seconds. On a fast connection that's a few hundred MB per test, so 6 tests a day add up. If you have a data cap, change `SPEEDTEST_SCHEDULE` in `docker-compose.yml`. For example, `17 6,18 * * *` tests twice a day.
+
+---
+
+## Room sensors (Govee + ESP32)
+
+Two GoveeLife **H5104** Bluetooth thermometer-hygrometers report temperature and humidity. They work entirely locally, with no Govee account or cloud.
+
+```
+Govee sensors --Bluetooth--> ESP32 (OpenMQTTGateway) --Wi-Fi--> Mosquitto --> climate --> log-digest --> $5luxebox
+                                                                                   \--> Hertha alerts, Homepage tile
+```
+
+You get:
+- **Answers from $5luxebox,** like "How humid is the hallway?" or "What was the room's low last night?"
+- **Readings in the 7 am summary and the Sunday report.**
+- **Alerts from Hertha** when a named sensor stays out of range for 15 minutes, and again when it's back to normal. The default limits are humidity 25–60% and temperature 55–85 °F, set in `docker-compose.yml` under `climate`.
+- **A "Room sensors" tile on Homepage.**
+- **Gatus checks** that alert you if a sensor, the ESP32 or the broker goes quiet.
+
+### 1. Homelab side
+
+1. **Set the broker login.** In `.env`, set `MQTT_USER` and `MQTT_PASSWORD`, using letters and numbers only. The update script generates the password if it's blank.
+2. **Start the new containers:**
+   ```powershell
+   docker compose up -d mosquitto climate
+   ```
+3. **Let the ESP32 reach the broker.** Run this in PowerShell as Administrator. It allows your home network only:
+   ```powershell
+   New-NetFirewallRule -DisplayName "MQTT (ESP32 room sensors)" -Direction Inbound -Protocol TCP -LocalPort 1883 -RemoteAddress LocalSubnet -Action Allow
+   ```
+4. **Find this PC's home-network address.** Run `ipconfig` and look for the **IPv4 Address** under your Wi-Fi or Ethernet adapter. It usually starts with `192.168.`, not the Tailscale `100.` one.
+   - Ideally, reserve this address for the PC in your router's DHCP settings, so it doesn't change and break the ESP32's connection.
+
+### 2. ESP32 side (OpenMQTTGateway)
+
+1. **Flash the firmware.**
+   - Open the OpenMQTTGateway web installer (docs.openmqttgateway.com → Upload → Web install) in **Chrome or Edge**.
+   - Plug the ESP32 in by USB, choose **esp32dev-ble**, click **Connect**, pick its USB port and let it finish.
+   - If no port shows up, install the board's USB driver (usually CP210x or CH340).
+2. **Connect it to Wi-Fi.** On your phone, join the Wi-Fi network named **OMG_...** that the ESP32 creates. If the setup page doesn't open by itself, browse to `192.168.4.1`. Choose **Configure WiFi** and fill in:
+   - your Wi-Fi name and password (2.4 GHz; ESP32s can't use 5 GHz)
+   - **MQTT server:** the PC's address from step 1.4
+   - **MQTT port:** `1883`
+   - **MQTT user and password:** the same as `MQTT_USER` / `MQTT_PASSWORD` in `.env`
+   - **gateway password:** any 8+ characters, to protect the ESP32's own web page
+3. **Place it** somewhere central between the two sensors, powered by any USB phone charger.
+
+### 3. Name the sensors
+
+1. Ask $5luxebox "Which climate sensors can you hear?" It lists unnamed sensors with their MAC addresses and current readings.
+2. To tell them apart, warm one in your hand for a minute and ask again. Or check each sensor's address in the Govee app or on its label.
+3. Add them to `climate\sensors.txt`:
+   ```
+   A4:C1:38:12:34:56 = Hallway
+   A4:C1:38:65:43:21 = Room
+   ```
+   This takes effect immediately. Only named sensors trigger alerts or show on Homepage, so a neighbour's sensor is ignored.
+4. If you use names other than `Hallway` and `Room`, update the `mappings` under **Room sensors** in `homepage\services.yaml`. The `field` is the name in lower case, with spaces as `_`.
+
+### Changing alert limits
+
+Edit the `HUMIDITY_*`, `TEMP_*` and `ALERT_MINUTES` values under `climate` in `docker-compose.yml`, then run `docker compose up -d climate`.
+
+### Troubleshooting
+
+- **$5luxebox says the collector "can't reach the MQTT broker" or reports a wrong user or password:** `MQTT_USER` and `MQTT_PASSWORD` in `.env` must match. Run `docker compose up -d mosquitto climate` after changing them.
+- **The ESP32 doesn't connect:** see `docker logs mosquitto --tail 20`.
+  - Lines saying a client was "not authorised" mean its MQTT password differs from `.env`.
+  - No lines at all mean it isn't reaching the PC. Check the IP address, the firewall rule, and that the ESP32 is on 2.4 GHz Wi-Fi.
+- **"No sensors heard" or "offline":** move the ESP32 closer, and check the sensor batteries, which are shown in the summary. The ESP32's own web page (its IP address, shown in your router's device list) has a log of what it hears.
+- **History** is in `data\climate\climate.json` (30 days of 5-minute averages) and is backed up by Backrest.
 
 ---
 
@@ -687,6 +772,7 @@ GitHub only holds the **setup**. Your **data** lives in `C:\repos\homelab\data`,
 - Diun's record of current versions
 - Zeroclaw's settings, memory, schedule, instructions and its `.secret_key`
 - log-digest's record of which errors it has already seen
+- 30 days of room-sensor history (`data\climate`)
 - Speedtest history and Backrest's own settings
 
 ### Automatic backups with Backrest
@@ -845,11 +931,13 @@ Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
 | 8084 | Homepage |
 | 8085 | Speedtest Tracker |
 | 9898 | Backrest |
+| 1883 | Mosquitto MQTT broker (home network, for the ESP32) |
 
 ### Security notes
 
 - Docker Desktop makes these ports reachable from **any device on your home network**, and Dozzle and Gatus have **no login**. That's usually fine on a home network you trust.
 - `socket-proxy` holds the Docker socket but allows **read-only** container and log access, and it sits on an internal network that only `log-digest` can reach.
+- Port **1883** (MQTT) is open to your home network for the ESP32. It requires the `MQTT_USER` / `MQTT_PASSWORD` login, and the firewall rule limits it to your local subnet.
 - Remote access is through **Tailscale only**. Nothing is exposed to the internet.
 - Zeroclaw's secrets are stored encrypted in `data\zeroclaw`. The Shiori login it saves links with is in `.env`, and only log-digest uses it.
 - Other secrets live only in `.env`. `gatus\config.yaml` refers to them as `${TELEGRAM_BOT_TOKEN}` and `${TELEGRAM_CHAT_ID}`, so it's safe to commit.
