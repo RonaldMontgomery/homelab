@@ -258,6 +258,7 @@ services:
       - sh
       - -c
       - >
+        rm -f /tmp/mosquitto_passwd &&
         mosquitto_passwd -c -b /tmp/mosquitto_passwd "$$MQTT_USER" "$$MQTT_PASSWORD" &&
         chown mosquitto:mosquitto /tmp/mosquitto_passwd && chmod 0700 /tmp/mosquitto_passwd &&
         exec mosquitto -c /mosquitto/config/mosquitto.conf
