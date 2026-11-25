@@ -233,9 +233,7 @@ def gatus_summary(hours=WINDOW_HOURS):
     now = datetime.now(timezone.utc)
     window_start = now.timestamp() - hours * 3600
     try:
-        req = urllib.request.Request(GATUS_URL + "/api/v1/endpoints/statuses", headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            endpoints = json.loads(resp.read())
+        endpoints = _fetch_gatus()
     except Exception as exc:
         return [f"SERVICES: could not read Gatus ({exc})."]
 
@@ -390,10 +388,40 @@ def speed_summary(days=1):
     return lines
 
 
-def _fetch_gatus():
-    req = urllib.request.Request(GATUS_URL + "/api/v1/endpoints/statuses", headers={"Accept": "application/json"})
+def _gatus_get(path):
+    req = urllib.request.Request(GATUS_URL + path, headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read())
+
+
+def _gatus_key(ep):
+    if ep.get("key"):
+        return ep["key"]
+    def clean(x):
+        x = (x or "").lower()
+        for ch in " /_,.#+&":
+            x = x.replace(ch, "-")
+        return x
+    return clean(ep.get("group")) + "_" + clean(ep.get("name"))
+
+
+def _fetch_gatus():
+    """All endpoints with results AND events.
+
+    The list endpoint (/api/v1/endpoints/statuses) never includes events, so
+    each endpoint's own /statuses page is fetched to get its up/down history.
+    """
+    endpoints = _gatus_get("/api/v1/endpoints/statuses")
+    for ep in endpoints:
+        try:
+            key = urllib.parse.quote(_gatus_key(ep), safe="")
+            full = _gatus_get(f"/api/v1/endpoints/{key}/statuses?page=1&pageSize=100")
+            ep["events"] = full.get("events") or []
+            if full.get("results"):
+                ep["results"] = full["results"]
+        except Exception as exc:
+            print(f"[log-digest] Gatus events for {ep.get('name')}: {exc}", flush=True)
+    return endpoints
 
 
 def _outages(events, now):
@@ -465,23 +493,28 @@ def gatus_history(days=7, service=None):
         uptime = 100.0 * (1 - down_secs / covered)
 
         results = [r for r in ep.get("results") or [] if parse_docker_time(r.get("timestamp", ""))]
-        durs = [r.get("duration", 0) / 1e6 for r in results if isinstance(r.get("duration"), (int, float))]
+        durs = [r.get("duration", 0) / 1e6 for r in results
+                if r.get("success") and isinstance(r.get("duration"), (int, float))]
         avg_ms = f", avg response {sum(durs) / len(durs):.0f} ms" if durs else ""
         latest_ok = None
         if results:
             latest_ok = max(results, key=lambda r: parse_docker_time(r["timestamp"])).get("success")
-        state = "DOWN now" if latest_ok is False else "up"
+        state = "DOWN right now" if latest_ok is False else "UP right now"
 
         uptime_txt = "100%" if down_secs == 0 else f"{uptime:.2f}%"
         summary = f"- {name}: {state}, uptime {uptime_txt}, {len(in_window)} outage(s){avg_ms}"
         if in_window and not service:
             s0, e0 = in_window[-1]
-            summary += f"; last {ago(s0, now)}" + (f" for {_fmt_dur((e0 - s0).total_seconds())}" if e0 else ", still down")
+            summary += (f"; last outage started {ago(s0, now)}, lasted {_fmt_dur((e0 - s0).total_seconds())}, recovered"
+                        if e0 else f"; outage started {ago(s0, now)}, still down")
         lines.append(summary)
         if service:
             for s0, e0 in in_window[-10:]:
                 dur = _fmt_dur(((e0 or now) - s0).total_seconds())
-                lines.append(f"    down {s0:%a %Y-%m-%d %H:%M} UTC ({ago(s0, now)}) for {dur}" + ("" if e0 else ", still down"))
+                if e0:
+                    lines.append(f"    past outage: {s0:%a %H:%M} to {e0:%H:%M} UTC ({ago(s0, now)}), lasted {dur}, recovered")
+                else:
+                    lines.append(f"    CURRENT outage: since {s0:%a %H:%M} UTC ({ago(s0, now)}), {dur} so far, still down")
             if len(in_window) > 10:
                 lines.append(f"    (+{len(in_window) - 10} earlier outages)")
 
