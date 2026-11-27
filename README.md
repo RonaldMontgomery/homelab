@@ -15,6 +15,7 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 - [Start page (Homepage)](#start-page-homepage)
 - [Speedtest Tracker](#speedtest-tracker)
 - [Room sensors (Govee + ESP32)](#room-sensors-govee--esp32)
+- [Smart plugs](#smart-plugs)
 - [Day-to-day use](#day-to-day-use)
 - [Saving changes to GitHub](#saving-changes-to-github)
 - [Backups](#backups)
@@ -40,6 +41,7 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data | no page (`/digest`, `/status`, `/history`, `/speed`, `/weekly` and `/save` at `http://log-digest:8000` inside Docker) |
 | **Mosquitto** | Message broker the ESP32 sends room-sensor readings to (login required) | no page (port 1883 on your home network) |
 | **climate** | Turns Govee sensor readings into history, summaries and Telegram alerts | no page (`http://climate:8000` inside Docker) |
+| **plugs** | Reads Tuya smart plugs on your home network (no cloud) and switches the ones you allow | no page (`http://plugs:8000` inside Docker) |
 | **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs and Homepage read container status, and nothing else | no page |
 | **Homepage** | Start page with a tile for every app, live stats and running/stopped status | `localhost:8084` |
 | **Speedtest Tracker** | Tests your internet speed every 4 hours and graphs the history | `localhost:8085` |
@@ -68,6 +70,10 @@ C:\repos\homelab\
 ├── climate\
 │   ├── climate.py       # room-sensor collector
 │   └── sensors.txt      # which sensor is which room
+├── plugs\
+│   ├── plugs.py         # smart plug collector
+│   ├── Dockerfile       # adds TinyTuya to Python
+│   └── plugs.txt        # which plugs to read, their IPs, which may be switched
 ├── data\                # created automatically; all app data (NOT committed)
 └── backups\             # only used if BACKUP_DIR is blank (NOT committed)
 ```
@@ -446,7 +452,7 @@ To change the time:
 2. Add it again with the command below, changing `"0 7 * * *"` (minute, hour). Paste it as one line:
 
 ```powershell
-docker compose run --rm zeroclaw cron add "0 7 * * *" "Morning homelab summary. Use http_request to GET http://log-digest:8000/digest?commit=1. It starts with a SERVICES section from Gatus and, if present, a CLIMATE section from the room sensors, followed by container log errors from the last 24 hours. Write one short Telegram message. First line: Homelab: all good, or Homelab: N issues. Then one line per service that is DOWN now or had problems, saying when. Then one line for climate: each room's temperature and humidity now, plus any ALERT or OFFLINE sensor. Then a Logs part with at most 5 bullets: container state problems first, then NEW items, then RECURRING items only if their count looks unusually high. For each bullet give the container name, the count and what the message says in plain words. Do not guess causes the message does not state. If there is nothing notable in the logs, write Logs: nothing new. No intro, no sign-off, at most 14 lines." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
+docker compose run --rm zeroclaw cron add "0 7 * * *" "Morning homelab summary. Use http_request to GET http://log-digest:8000/digest?commit=1. It starts with a SERVICES section from Gatus and, if present, a CLIMATE section from the room sensors and a PLUGS section from the smart plugs, followed by container log errors from the last 24 hours. Write one short Telegram message. First line: Homelab: all good, or Homelab: N issues. Then one line per service that is DOWN now or had problems, saying when. Then one line for climate: each room's temperature and humidity now, plus any ALERT or OFFLINE sensor. Then one line for plugs: which are on now and how many hours each was on, plus any OFFLINE plug. Then a Logs part with at most 5 bullets: container state problems first, then NEW items, then RECURRING items only if their count looks unusually high. For each bullet give the container name, the count and what the message says in plain words. Do not guess causes the message does not state. If there is nothing notable in the logs, write Logs: nothing new. No intro, no sign-off, at most 15 lines." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
 ```
 
 ### Log digest in the morning summary
@@ -537,7 +543,7 @@ Ask things like "What was Jellyfin's uptime this month?", "When was Shiori last 
 **Sunday report** at 9:00 am Mountain time, with the week's speeds, outages and recurring errors in one message. To recreate it (stop Zeroclaw first; paste as one line):
 
 ```powershell
-docker compose run --rm zeroclaw cron add "0 9 * * 0" "Weekly homelab report. Use http_request to GET http://log-digest:8000/weekly. It has SPEED, SERVICES, CLIMATE and log sections for the last 7 days; times are UTC, so convert them to Mountain time. Write one Telegram message of at most 17 lines. Internet: median download, upload and ping, and in plain words whether slow tests followed a pattern such as evenings. Services: anything down now or that had outages this week, with when. Climate: each room's temperature and humidity range this week and any alerts. Logs: at most 4 bullets for container state problems and the most frequent or new errors; skip harmless noise. End with one line giving one suggested action that the data clearly supports, or Nothing to do this week. Do not guess causes the data does not state. No intro, no sign-off." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
+docker compose run --rm zeroclaw cron add "0 9 * * 0" "Weekly homelab report. Use http_request to GET http://log-digest:8000/weekly. It has SPEED, SERVICES, CLIMATE, PLUGS and log sections for the last 7 days; times are UTC, so convert them to Mountain time. Write one Telegram message of at most 18 lines. Internet: median download, upload and ping, and in plain words whether slow tests followed a pattern such as evenings. Services: anything down now or that had outages this week, with when. Climate: each room's temperature and humidity range this week and any alerts. Plugs: hours each plug was on this week and any time one was offline. Logs: at most 4 bullets for container state problems and the most frequent or new errors; skip harmless noise. End with one line giving one suggested action that the data clearly supports, or Nothing to do this week. Do not guess causes the data does not state. No intro, no sign-off." --agent 5dollarluxebox --prompt --tz America/Denver --allowed-tool http_request --uses-memory false --channel telegram --to <your Telegram chat ID>
 ```
 
 Both use the `HOMEPAGE_SPEEDTEST_KEY` token from `.env`, passed to log-digest. If the bot says no token is configured, fill that in and run `docker compose up -d log-digest`.
@@ -668,6 +674,94 @@ Edit the `HUMIDITY_*`, `TEMP_*` and `ALERT_MINUTES` values under `climate` in `d
   - No lines at all mean it isn't reaching the PC. Check the IP address, the firewall rule, and that the ESP32 is on 2.4 GHz Wi-Fi.
 - **"No sensors heard" or "offline":** move the ESP32 closer, and check the sensor batteries, which are shown in the summary. The ESP32's own web page (its IP address, shown in your router's device list) has a log of what it hears.
 - **History** is in `data\climate\climate.json` (30 days of 5-minute averages) and is backed up by Backrest.
+
+---
+
+## Smart plugs
+
+Tuya-based Wi-Fi plugs (BlitzWolf, and many others set up in the **Smart Life** app) are read directly over your home network with [TinyTuya](https://github.com/jasonacox/tinytuya), with no cloud involved.
+
+```
+plug --Wi-Fi (local)--> plugs --> log-digest --> $5luxebox
+                             \--> Gatus (Hertha alerts), Homepage tile
+```
+
+You get:
+- **Answers from $5luxebox,** like "Is the office plug on?" or "How long was it on today?"
+- **Switching from Telegram,** like "Turn the office plug off", but only for plugs you mark `control`.
+- **A plugs line in the 7 am summary and the Sunday report.**
+- **A Hertha alert** if a plug stops answering for 10 minutes.
+- **A "Smart plugs" tile on Homepage.**
+
+### 1. Pair the plug in Smart Life
+
+Use the **Smart Life** app (by Tuya Inc.), not the brand's own app: Tuya's developer site can only link Smart Life and Tuya Smart accounts.
+- **Pairing mode:** hold the plug's button about 5 seconds until the LED blinks fast. In the app, tap **+ → Add Device**.
+- **If that fails** (common with Starlink's combined 2.4/5 GHz network): hold the button again until the LED blinks slowly, and choose **AP mode** in the app.
+- **Use one app only.** Adding a plug to any app gives it a new local key, and the homelab loses it until you run the wizard again.
+- **Decline firmware updates** if you might ever want to flash Tasmota onto it.
+
+### 2. Get the local keys (one time)
+
+1. **Install TinyTuya on Windows** (not in Docker):
+   ```powershell
+   winget install Python.Python.3.12
+   py -m pip install tinytuya
+   ```
+2. **Create a Tuya developer account.** Go to iot.tuya.com, then **Cloud → Development → Create Cloud Project**, and choose:
+   - **Industry:** Smart Home
+   - **Development method:** Smart Home
+   - **Data center:** **Western America**
+3. **Link your Smart Life account.** In the project, go to **Devices → Link App Account → Add App Account**. Scan the QR code from Smart Life (**Me** tab → scan icon, top right).
+4. **Copy the project's keys.** From the project's **Overview**, copy the **Access ID** and **Access Secret**.
+5. **Run the wizard in a folder outside the repo**, so the keys never reach GitHub:
+   ```powershell
+   mkdir C:\repos\tuya -Force; cd C:\repos\tuya
+   py -m tinytuya wizard
+   ```
+   Region: `us`. Answer **Y** to polling.
+6. **Copy the result into the homelab** (the `data` folder is never committed):
+   ```powershell
+   mkdir C:\repos\homelab\data\plugs -Force
+   Copy-Item C:\repos\tuya\devices.json C:\repos\homelab\data\plugs\devices.json
+   ```
+
+Repeat steps 5–6 whenever you add or re-pair a plug.
+
+### 3. List the plugs
+
+Edit `plugs\plugs.txt`, one line per plug. The name must match Smart Life.
+```
+Office = 192.168.1.172
+Heater = 192.168.1.180, control
+```
+- The IP address comes from `py -m tinytuya scan`, or the Starlink app (**Network**).
+- `control` lets $5luxebox switch that plug. **Never add `control` to a plug powering this PC, the router or the ESP32.**
+- Changes take effect within a minute.
+- For Homepage, add a `mappings` entry under **Smart plugs** in `homepage\services.yaml`. The `field` is the name in lower case, with spaces as `_`.
+
+### 4. Start it
+
+```powershell
+docker compose up -d --build plugs
+docker logs plugs --tail 5
+```
+
+The first start builds a small image with TinyTuya, which takes a minute. Then ask $5luxebox "Are the plugs on?"
+
+### Troubleshooting
+
+- **"OFFLINE, not answering":**
+  - The plug may be unplugged, or its IP address may have changed. Starlink can't reserve addresses, so this can happen after a power cut.
+  - Find the new IP with `py -m tinytuya scan` or the Starlink app, and update `plugs.txt`.
+- **"not in devices.json":** the name in `plugs.txt` must match the plug's name in Smart Life. If you renamed or re-paired it, rerun the wizard and copy `devices.json` again.
+- **"Check device key or version":** the plug was re-paired, so its key changed. Rerun the wizard.
+- **The scan finds nothing:** Windows Firewall may be blocking it. Run this as Administrator, scan again, then remove the rule:
+  ```powershell
+  New-NetFirewallRule -DisplayName "Tuya scan (temporary)" -Direction Inbound -Protocol UDP -LocalPort 6666,6667,7000 -Action Allow -Profile Any
+  Remove-NetFirewallRule -DisplayName "Tuya scan (temporary)"
+  ```
+- **History** is in `data\plugs\plugs-state.json` (35 days of on/off changes) and is backed up by Backrest. That backup includes `devices.json` and its local keys, which only work on your home network.
 
 ---
 

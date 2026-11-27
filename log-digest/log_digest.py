@@ -22,6 +22,8 @@ HTTP endpoints (port 8000):
                               Shiori password or session token.
   GET /weekly            services + speed + climate + logs for the last 7 days (Sunday report)
   GET /climate?hours=24  room temperature/humidity summary from the climate collector
+  GET /plugs?hours=24    smart plug states and on-time from the plugs collector
+  POST /plugs/set        {"plug": "Office", "state": "on"|"off"} (only plugs marked control)
   GET /health            returns "ok"
 
 The digest starts with a compact summary of Gatus (what's down now, what had
@@ -55,6 +57,7 @@ SPEEDTEST_URL = os.environ.get("SPEEDTEST_URL", "http://speedtest-tracker").rstr
 SPEEDTEST_API_TOKEN = os.environ.get("SPEEDTEST_API_TOKEN", "").strip()
 SHIORI_URL = os.environ.get("SHIORI_URL", "http://shiori:8080").rstrip("/")
 CLIMATE_URL = os.environ.get("CLIMATE_URL", "http://climate:8000").rstrip("/")
+PLUGS_URL = os.environ.get("PLUGS_URL", "http://plugs:8000").rstrip("/")
 SHIORI_USER = os.environ.get("SHIORI_BOT_USER", "").strip()
 SHIORI_PASSWORD = os.environ.get("SHIORI_BOT_PASSWORD", "")
 STATE_FILE = os.environ.get("STATE_FILE", "/data/state.json")
@@ -616,6 +619,32 @@ def climate_lines(hours=24):
     return text.splitlines()
 
 
+def plugs_lines(hours=24):
+    """Smart plug summary from the plugs collector; quiet if it isn't installed."""
+    try:
+        with urllib.request.urlopen(f"{PLUGS_URL}/plugs?hours={hours:g}", timeout=15) as resp:
+            text = resp.read().decode("utf-8", "replace").strip()
+    except urllib.error.URLError as exc:
+        if isinstance(getattr(exc, "reason", None), socket.gaierror):
+            return []  # no plugs container: leave the section out
+        return [f"PLUGS: collector not reachable ({exc})."]
+    except Exception as exc:
+        return [f"PLUGS: collector not reachable ({exc})."]
+    return text.splitlines()
+
+
+def plugs_set(body):
+    req = urllib.request.Request(PLUGS_URL + "/set", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+    except Exception as exc:
+        return 502, f"FAILED: plugs collector not reachable ({exc})."
+
+
 def load_state():
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
@@ -726,7 +755,8 @@ def build_digest(hours=WINDOW_HOURS, commit=False):
     )
 
     clim = climate_lines(hours)
-    lines = gatus_summary(hours) + ([""] + clim if clim else []) + [""] + [
+    plugs = plugs_lines(hours)
+    lines = gatus_summary(hours) + ([""] + clim if clim else []) + ([""] + plugs if plugs else []) + [""] + [
         f"Log digest for the last {hours:g} hours (generated {now:%Y-%m-%d %H:%M} UTC).",
         f"Containers checked: {len(checked)}. Distinct error/warning messages: {len(groups)} "
         f"in {len({g['container'] for g in groups.values()})} container(s).",
@@ -808,6 +838,12 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 hours = 24
             return self._send(200, "\n".join(climate_lines(hours) or ["CLIMATE: no climate collector installed."]))
+        if url.path == "/plugs":
+            try:
+                hours = min(max(float(q.get("hours", ["24"])[0]), 0.5), 720)
+            except ValueError:
+                hours = 24
+            return self._send(200, "\n".join(plugs_lines(hours) or ["PLUGS: no plugs collector installed."]))
         if url.path == "/weekly":
             try:
                 parts = ["WEEKLY REPORT (last 7 days)", ""]
@@ -828,6 +864,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
+        if url.path == "/plugs/set":
+            try:
+                length = min(int(self.headers.get("Content-Length") or 0), 4096)
+                body = json.loads(self.rfile.read(length).decode("utf-8", "replace") or "{}")
+                if not isinstance(body, dict):
+                    raise ValueError
+            except Exception:
+                return self._send(400, 'Send JSON like {"plug": "Office", "state": "on"}.')
+            code, text = plugs_set({"plug": body.get("plug"), "state": body.get("state")})
+            return self._send(code, text)
         if url.path != "/save":
             return self._send(404, "not found")
         try:

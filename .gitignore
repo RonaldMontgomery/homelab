@@ -18,3 +18,9 @@ homepage/logs/
 # Windows clutter
 Thumbs.db
 desktop.ini
+
+# TinyTuya wizard output (contains keys)
+devices.json
+tinytuya.json
+tuya-raw.json
+snapshot.json

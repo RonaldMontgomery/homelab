@@ -110,6 +110,15 @@ endpoints:
       - type: telegram
         description: "A room sensor (or the ESP32) stopped reporting"
 
+  - name: Smart plugs
+    url: "http://plugs:8000/fresh"     # fails if a plug in plugs.txt stops answering
+    interval: 5m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+        description: "A smart plug stopped answering (unplugged, or its IP changed)"
+
   - name: MQTT broker
     url: "tcp://mosquitto:1883"
     interval: 5m

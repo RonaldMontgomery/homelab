@@ -291,6 +291,23 @@ services:
     depends_on:
       - mosquitto
 
+  # plugs: reads Tuya smart plugs on the home network (no cloud) and lets
+  # $5luxebox switch the ones marked "control" in ./plugs/plugs.txt.
+  # Device IDs and local keys: ./data/plugs/devices.json (from `py -m tinytuya wizard`).
+  plugs:
+    build: ./plugs            # python:3.12-alpine + tinytuya, built on first start
+    image: homelab-plugs
+    container_name: plugs
+    restart: unless-stopped
+    command: ["python", "-u", "-I", "/app/plugs.py"]
+    environment:
+      TZ: ${TZ}
+      POLL_SECONDS: 60        # how often each plug is asked for its state
+      STALE_MINUTES: 10       # a plug counts as offline after this long without answering
+    volumes:
+      - ./plugs:/app:ro
+      - ./data/plugs:/data
+
 networks:
   docker-api:
     internal: true   # no internet, and only socket-proxy and log-digest are on it

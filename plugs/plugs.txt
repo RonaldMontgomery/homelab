@@ -1,0 +1,13 @@
+# Smart plugs the homelab reads (and, if allowed, switches).
+#
+# Format:   Name = IP address [, control]
+#
+# - Name must match the plug's name in the Smart Life app (and in data\plugs\devices.json).
+# - IP address: from `py -m tinytuya scan` or the Starlink app (Network).
+# - Add ", control" to let $5luxebox switch the plug on and off when you ask.
+#   Never add control to a plug that powers this PC, the router, the modem or the ESP32.
+# - Optional: add the protocol version (e.g. ", 3.3") if it's ever detected wrongly.
+#
+# Changes take effect within a minute; no restart needed.
+
+Office = 192.168.1.172, control

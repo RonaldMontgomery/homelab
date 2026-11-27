@@ -94,6 +94,19 @@
               label: Hallway
             - field: room
               label: Room
+    - Smart plugs:
+        icon: mdi-power-socket-us
+        description: Tuya plugs, read locally
+        server: my-docker
+        container: plugs
+        widget:
+          type: customapi
+          url: http://plugs:8000/homepage
+          refreshInterval: 60000
+          # field = the plug's name from plugs/plugs.txt, lower-case, spaces as _
+          mappings:
+            - field: office
+              label: Office
 
 - System:
     - Backrest:
