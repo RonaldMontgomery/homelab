@@ -298,6 +298,8 @@ services:
     build: ./plugs            # python:3.12-alpine + tinytuya, built on first start
     image: homelab-plugs
     container_name: plugs
+    labels:
+      diun.enable: "false"
     restart: unless-stopped
     command: ["python", "-u", "-I", "/app/plugs.py"]
     environment:
