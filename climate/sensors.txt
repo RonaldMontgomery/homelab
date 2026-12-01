@@ -12,3 +12,6 @@
 # Examples (replace with your sensors' addresses):
 # A4:C1:38:12:34:56 = Hallway
 # A4:C1:38:65:43:21 = Room
+
+C5:85:C2:86:5F:26 = LaundryRoom
+C5:85:C6:46:3F:6D = MainRoom

@@ -7,12 +7,15 @@ What it does
 - Subscribes to OpenMQTTGateway's Bluetooth topic and keeps every sensor that
   reports temperature + humidity (Govee H5104 and similar).
 - Names sensors from /app/sensors.txt ("A4:C1:38:12:34:56 = Hallway").
-- Keeps 30 days of 5-minute averages in /data/climate.json (survives restarts).
+- Keeps 30 days of 5-minute averages, plus a year of hourly averages (with each hour's
+  low and high), in /data/climate.json (survives restarts).
 - Sends Telegram alerts (through the alerts bot) when a named sensor stays out of
   range for ALERT_MINUTES, and again when it's back to normal.
 
 HTTP endpoints (port 8000, inside Docker only):
   GET /climate?hours=24   short text summary (used by log-digest and the AI assistant)
+  GET /  or /chart        chart page (published on port 8087 for your browser)
+  GET /api/series?hours=24  data for the chart page
   GET /homepage           small JSON for the Homepage tile
   GET /fresh              200 if every named sensor reported recently, else 503 (for Gatus)
   GET /health             "ok"
@@ -58,11 +61,13 @@ TEMP_LOW_F = env_float("TEMP_LOW_F", 55)
 TEMP_HIGH_F = env_float("TEMP_HIGH_F", 85)
 ALERT_MINUTES = env_float("ALERT_MINUTES", 15)
 STALE_MINUTES = env_float("STALE_MINUTES", 30)
-HISTORY_DAYS = env_float("HISTORY_DAYS", 30)
+HISTORY_DAYS = env_float("HISTORY_DAYS", 30)          # 5-minute detail
+LONG_HISTORY_DAYS = env_float("LONG_HISTORY_DAYS", 365)  # hourly averages after that
 BUCKET_SECONDS = 300
 PORT = int(os.environ.get("PORT", "8000"))
 DATA_FILE = os.environ.get("DATA_FILE", "/data/climate.json")
 SENSORS_FILE = os.environ.get("SENSORS_FILE", "/app/sensors.txt")
+CHART_FILE = os.environ.get("CHART_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "chart.html"))
 HUM_MARGIN = 3.0   # % RH a reading must come back inside the limit before "back to normal"
 TEMP_MARGIN = 2.0  # deg F
 
@@ -71,6 +76,7 @@ state = {
     "latest": {},    # mac -> {t, temp_c, hum, batt, rssi, hint}
     "history": {},   # mac -> [[bucket_start, temp_c_avg, hum_avg], ...]
     "alerts": {},    # "mac|metric" -> {"state": "high"/"low"/"ok", "since": t, "pending": {...}}
+    "hourly": {},    # mac -> [[hour_start, t_avg, h_avg, t_min, t_max, h_min, h_max, n], ...]
 }
 current_bucket = {}  # mac -> [bucket_start, sum_temp, sum_hum, n]
 mqtt_status = {"connected": False, "error": "not connected yet", "messages": 0}
@@ -121,7 +127,7 @@ def load_data():
     try:
         with open(DATA_FILE, encoding="utf-8") as f:
             data = json.load(f)
-        for k in ("latest", "history", "alerts"):
+        for k in ("latest", "history", "alerts", "hourly"):
             if isinstance(data.get(k), dict):
                 state[k] = data[k]
         log(f"loaded history for {len(state['history'])} sensor(s)")
@@ -129,11 +135,42 @@ def load_data():
         pass
 
 
+def _roll_up(mac, pts):
+    """Fold 5-minute points (older than HISTORY_DAYS) into hourly rows. Call with lock held."""
+    hours = {}
+    for t, tc, h in pts:
+        hours.setdefault(int(t // 3600 * 3600), []).append((tc, h))
+    rows = state["hourly"].setdefault(mac, [])
+    for hr in sorted(hours):
+        tcs = [x[0] for x in hours[hr]]
+        hs = [x[1] for x in hours[hr]]
+        new = [hr, sum(tcs) / len(tcs), sum(hs) / len(hs), min(tcs), max(tcs), min(hs), max(hs), len(tcs)]
+        if rows and rows[-1][0] == hr:  # same hour split across two saves: merge
+            a, n = rows[-1], rows[-1][7] + new[7]
+            a[1] = (a[1] * a[7] + new[1] * new[7]) / n
+            a[2] = (a[2] * a[7] + new[2] * new[7]) / n
+            a[3], a[4] = min(a[3], new[3]), max(a[4], new[4])
+            a[5], a[6] = min(a[5], new[5]), max(a[6], new[6])
+            a[7] = n
+        else:
+            rows.append(new)
+        r = rows[-1]
+        r[1:7] = [round(r[1], 2), round(r[2], 1), round(r[3], 2), round(r[4], 2), round(r[5], 1), round(r[6], 1)]
+
+
 def save_data():
+    now = time.time()
     with lock:
-        cutoff = time.time() - HISTORY_DAYS * 86400
+        cutoff = now - HISTORY_DAYS * 86400
         for mac in list(state["history"]):
-            state["history"][mac] = [p for p in state["history"][mac] if p[0] >= cutoff]
+            pts = state["history"][mac]
+            old = [p for p in pts if p[0] < cutoff]
+            if old:
+                _roll_up(mac, old)
+                state["history"][mac] = [p for p in pts if p[0] >= cutoff]
+        long_cut = now - LONG_HISTORY_DAYS * 86400
+        for mac in list(state["hourly"]):
+            state["hourly"][mac] = [r for r in state["hourly"][mac] if r[0] >= long_cut]
         blob = json.dumps(state)
     os.makedirs(os.path.dirname(DATA_FILE) or ".", exist_ok=True)
     tmp = DATA_FILE + ".tmp"
@@ -398,13 +435,51 @@ def ago(seconds):
     return f"{s // 86400} days ago"
 
 
-def window_points(mac, since):
+def stat_rows(mac, since):
+    """Rows (t, t_min, t_max, t_avg, h_min, h_max, h_avg, weight), oldest first, in deg C,
+    from hourly history, 5-minute history and the bucket still being filled."""
     with lock:
-        pts = [p for p in state["history"].get(mac, []) if p[0] >= since]
+        rows = [(r[0], r[3], r[4], r[1], r[5], r[6], r[2], r[7])
+                for r in state["hourly"].get(mac, []) if r[0] + 3600 > since]
+        detail = [p for p in state["history"].get(mac, []) if p[0] >= since]
         b = current_bucket.get(mac)
         if b and b[3]:
-            pts.append([b[0], b[1] / b[3], b[2] / b[3]])
-    return pts
+            detail.append([b[0], b[1] / b[3], b[2] / b[3]])
+    rows += [(p[0], p[1], p[1], p[1], p[2], p[2], p[2], 1) for p in detail]
+    return rows
+
+
+def extremes(rows):
+    """Lowest/highest temperature (deg F) and humidity with when they happened, plus averages."""
+    if not rows:
+        return None
+    w = sum(r[7] for r in rows) or 1
+    tlo = min(rows, key=lambda r: r[1])
+    thi = max(rows, key=lambda r: r[2])
+    hlo = min(rows, key=lambda r: r[4])
+    hhi = max(rows, key=lambda r: r[5])
+    return {
+        "t_low": [round(c_to_f(tlo[1]), 1), tlo[0]], "t_high": [round(c_to_f(thi[2]), 1), thi[0]],
+        "t_avg": round(c_to_f(sum(r[3] * r[7] for r in rows) / w), 1),
+        "h_low": [round(hlo[4]), hlo[0]], "h_high": [round(hhi[5]), hhi[0]],
+        "h_avg": round(sum(r[6] * r[7] for r in rows) / w),
+    }
+
+
+def local_time(t, with_day=True):
+    """'Tue 4:10 am' in the container's time zone (TZ from .env)."""
+    lt = time.localtime(t)
+    hm = f"{lt.tm_hour % 12 or 12}:{lt.tm_min:02d} {'am' if lt.tm_hour < 12 else 'pm'}"
+    if not with_day:
+        return hm
+    day = time.strftime("%a", lt)
+    if time.time() - t > 6 * 86400:
+        day = time.strftime("%b ", lt) + str(lt.tm_mday)
+    return f"{day} {hm}"
+
+
+def tz_name():
+    return time.strftime("%Z") or "UTC"
 
 
 def climate_summary(hours=24):
@@ -415,7 +490,7 @@ def climate_summary(hours=24):
         alerts = {k: dict(v) for k, v in state["alerts"].items()}
         status = dict(mqtt_status)
     span = f"{hours / 24:g} days" if hours >= 48 and hours % 24 == 0 else f"{hours:g} h"
-    lines = [f"CLIMATE (last {span}):"]
+    lines = [f"CLIMATE (last {span}; times are {tz_name()}):"]
     if not status["connected"]:
         lines.append(f"- Not receiving: the climate collector can't reach the MQTT broker ({status['error']}).")
 
@@ -431,12 +506,16 @@ def climate_summary(hours=24):
         batt = f", battery {cur['batt']}%" if cur.get("batt") is not None else ""
         line = (f"- {name}: {c_to_f(cur['temp_c']):.1f}°F, {cur['hum']:.0f}% RH now "
                 f"({ago(age)}){batt}{stale}.")
-        pts = window_points(mac, now - hours * 3600)
-        if len(pts) >= 2:
-            tf = [c_to_f(p[1]) for p in pts]
-            hm = [p[2] for p in pts]
-            line += (f" {span}: {min(tf):.1f}–{max(tf):.1f}°F (avg {sum(tf) / len(tf):.1f}), "
-                     f"{min(hm):.0f}–{max(hm):.0f}% RH (avg {sum(hm) / len(hm):.0f}).")
+        rows = stat_rows(mac, now - hours * 3600)
+        ex = extremes(rows) if len(rows) >= 2 else None
+        if ex:
+            line += (f" Last {span}: low {ex['t_low'][0]:.1f}°F ({local_time(ex['t_low'][1])}), "
+                     f"high {ex['t_high'][0]:.1f}°F ({local_time(ex['t_high'][1])}), avg {ex['t_avg']:.1f}°F; "
+                     f"humidity low {ex['h_low'][0]}% ({local_time(ex['h_low'][1])}), "
+                     f"high {ex['h_high'][0]}% ({local_time(ex['h_high'][1])}), avg {ex['h_avg']}%.")
+            oldest = rows[0][0]
+            if oldest > now - hours * 3600 + 3 * 3600:
+                line += f" (History starts {local_time(oldest)}.)"
         lines.append(line)
         for metric in ("humidity", "temperature"):
             a = alerts.get(f"{mac}|{metric}")
@@ -454,6 +533,48 @@ def climate_summary(hours=24):
         lines.append(f"Unnamed sensors heard (could be a neighbour's): {heard}")
     lines.append(f"Alert limits: humidity {HUMIDITY_LOW:g}–{HUMIDITY_HIGH:g}%, temperature {TEMP_LOW_F:g}–{TEMP_HIGH_F:g}°F.")
     return "\n".join(lines)
+
+
+def series(hours):
+    """Chart data: one averaged line per named sensor, about 300-600 points per range."""
+    now = time.time()
+    since = now - hours * 3600
+    step = 300 if hours <= 30 else 1800 if hours <= 200 else 86400  # long ranges: daily, with low-high band
+    names = load_names()
+    with lock:
+        latest = dict(state["latest"])
+    sensors = []
+    for name, mac in sorted((n, m) for m, n in names.items()):
+        rows = stat_rows(mac, since)
+        buckets = {}
+        for r in rows:
+            if step >= 86400:  # whole local days, so the band is that calendar day's low and high
+                lt = time.localtime(r[0])
+                k = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 12, 0, 0, 0, 0, -1)))
+            else:
+                k = int(r[0] // step * step)
+            b = buckets.setdefault(k, [0.0, 0.0, 0, 1e9, -1e9, 1e9, -1e9])
+            b[0] += r[3] * r[7]
+            b[1] += r[6] * r[7]
+            b[2] += r[7]
+            b[3], b[4] = min(b[3], r[1]), max(b[4], r[2])
+            b[5], b[6] = min(b[5], r[4]), max(b[6], r[5])
+        # [t, temp_avg_f, hum_avg, temp_min_f, temp_max_f, hum_min, hum_max]
+        pts = [[k, round(c_to_f(b[0] / b[2]), 2), round(b[1] / b[2], 1),
+                round(c_to_f(b[3]), 2), round(c_to_f(b[4]), 2), round(b[5], 1), round(b[6], 1)]
+               for k, b in sorted(buckets.items())]
+        cur = latest.get(mac)
+        now_info = None
+        if cur:
+            now_info = {"temp_f": round(c_to_f(cur["temp_c"]), 1), "hum": round(cur["hum"]),
+                        "t": cur["t"], "batt": cur.get("batt"),
+                        "offline": now - cur["t"] > STALE_MINUTES * 60}
+        sensors.append({"name": name, "points": pts, "now": now_info,
+                        "stats": extremes(rows) if rows else None,
+                        "history_from": rows[0][0] if rows else None})
+    return {"hours": hours, "step": step, "now": now, "sensors": sensors,
+            "limits": {"temp_low": TEMP_LOW_F, "temp_high": TEMP_HIGH_F,
+                       "hum_low": HUMIDITY_LOW, "hum_high": HUMIDITY_HIGH}}
 
 
 def homepage_json():
@@ -504,10 +625,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, "ok")
         if url.path == "/climate":
             try:
-                hours = min(max(float(q.get("hours", ["24"])[0]), 0.5), HISTORY_DAYS * 24)
+                hours = min(max(float(q.get("hours", ["24"])[0]), 0.5), LONG_HISTORY_DAYS * 24)
             except ValueError:
                 hours = 24
             return self._send(200, climate_summary(hours))
+        if url.path in ("/", "/chart"):
+            try:
+                with open(CHART_FILE, encoding="utf-8") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
+            except FileNotFoundError:
+                return self._send(404, "chart.html is missing from the climate folder")
+        if url.path == "/api/series":
+            try:
+                hours = min(max(float(q.get("hours", ["24"])[0]), 1), LONG_HISTORY_DAYS * 24)
+            except ValueError:
+                hours = 24
+            return self._send(200, json.dumps(series(hours)), "application/json")
         if url.path == "/homepage":
             return self._send(200, json.dumps(homepage_json()), "application/json")
         if url.path == "/fresh":

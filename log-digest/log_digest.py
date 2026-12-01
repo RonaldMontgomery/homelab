@@ -24,6 +24,9 @@ HTTP endpoints (port 8000):
   GET /climate?hours=24  room temperature/humidity summary from the climate collector
   GET /plugs?hours=24    smart plug states and on-time from the plugs collector
   POST /plugs/set        {"plug": "Office", "state": "on"|"off"} (only plugs marked control)
+  GET /containers        every container's state, uptime, exit code, and what restarted when
+  GET /logs?service=homepage&lines=40&hours=24[&errors=1]   recent log lines (masked)
+  GET /diagnose?service=homepage   container + Gatus + restarts + errors, with a likely explanation
   GET /health            returns "ok"
 
 The digest starts with a compact summary of Gatus (what's down now, what had
@@ -133,6 +136,7 @@ BIG_NUM_RE = re.compile(r"(?<![\w.])\d{4,}(?![\w.])")
 DURATION_RE = re.compile(r"\b\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h)\b")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 SPACE_RE = re.compile(r"\s+")
+EMPTY_BRACKETS_RE = re.compile(r"\[\s*\]|\(\s*\)")
 
 
 def load_ignore_patterns():
@@ -182,6 +186,7 @@ def signature(text):
 
 def display(text):
     s = privacy_mask(strip_timestamps(text))
+    s = EMPTY_BRACKETS_RE.sub("", s)  # "[]" left behind by a stripped "[timestamp]"
     s = SPACE_RE.sub(" ", s).strip(" -|:")
     if len(s) > MAX_LINE:
         s = s[: MAX_LINE - 1] + "…"
@@ -645,6 +650,290 @@ def plugs_set(body):
         return 502, f"FAILED: plugs collector not reachable ({exc})."
 
 
+# ------------------------------------------------------------------ troubleshooting (read-only)
+# Gatus endpoint name -> container name, where they differ.
+GATUS_TO_CONTAINER = {
+    "adguard dns": "adguard", "zeroclaw assistant": "zeroclaw", "log digest": "log-digest",
+    "speedtest tracker": "speedtest-tracker", "climate sensors": "climate",
+    "mqtt broker": "mosquitto", "smart plugs": "plugs",
+}
+# Everyday words people use for a service -> container name.
+SERVICE_ALIASES = dict(GATUS_TO_CONTAINER, **{
+    "mqtt": "mosquitto", "broker": "mosquitto", "dns": "adguard", "ad blocker": "adguard",
+    "assistant": "zeroclaw", "bot": "zeroclaw", "speedtest": "speedtest-tracker",
+    "speed test": "speedtest-tracker", "backups": "backrest", "backup": "backrest", "rss": "fusion",
+    "bookmarks": "shiori", "dashboard": "homepage", "start page": "homepage", "logs": "dozzle",
+    "sensors": "climate", "plugs": "plugs", "monitoring": "beszel",
+})
+EXIT_CODES = {
+    0: "exited normally (stopped on purpose, or the app finished)",
+    1: "the app quit with an error (see its logs)",
+    2: "the app quit because of a bad setting or command",
+    125: "Docker couldn't start it (bad compose settings)",
+    126: "its start command couldn't run",
+    127: "its start command wasn't found",
+    137: "killed: out of memory, or forced to stop",
+    139: "crashed (segmentation fault)",
+    143: "stopped normally by Docker (e.g. restart, update or shutdown)",
+}
+CLUSTER_GAP = 300      # starts within 5 min of each other belong to one event
+DIAG_MAX_CHARS = 4000
+
+
+def _hm(dt):
+    return f"{dt:%a %H:%M} UTC"
+
+
+def container_infos():
+    out = []
+    for c in docker_get("/containers/json?all=1"):
+        name = (c.get("Names") or ["?"])[0].lstrip("/")
+        if name in EXCLUDE_CONTAINERS:
+            continue
+        info = docker_get(f"/containers/{c['Id']}/json")
+        st = info.get("State", {})
+        out.append({
+            "name": name, "id": c["Id"],
+            "status": st.get("Status", "?"),
+            "health": (st.get("Health") or {}).get("Status"),
+            "started": parse_docker_time(st.get("StartedAt")),
+            "finished": parse_docker_time(st.get("FinishedAt")),
+            "created": parse_docker_time(info.get("Created")),
+            "exit": st.get("ExitCode"), "oom": bool(st.get("OOMKilled")),
+            "restarts": info.get("RestartCount", 0), "error": st.get("Error") or "",
+            "tty": bool(info.get("Config", {}).get("Tty")),
+        })
+    return sorted(out, key=lambda x: x["name"])
+
+
+def restart_clusters(infos, now, hours=48):
+    """Group recent container start times into events. Returns list of dicts, oldest first."""
+    starts = sorted((i["started"], i["name"]) for i in infos
+                    if i["status"] in ("running", "restarting") and i["started"]
+                    and (now - i["started"]).total_seconds() < hours * 3600)
+    clusters = []
+    for t, name in starts:
+        if clusters and (t - clusters[-1]["last"]).total_seconds() <= CLUSTER_GAP:
+            clusters[-1]["names"].append(name)
+            clusters[-1]["last"] = t
+        else:
+            clusters.append({"first": t, "last": t, "names": [name]})
+    total = len(infos)
+    for c in clusters:
+        c["mass"] = len(c["names"]) >= max(3, total // 2)
+    return clusters
+
+
+def _exit_txt(i):
+    code = i["exit"]
+    meaning = "out of memory" if i["oom"] else EXIT_CODES.get(code, "the app quit unexpectedly")
+    return f"exit code {code}: {meaning}"
+
+
+def _status_line(i, now):
+    if i["status"] == "running":
+        up = _fmt_dur((now - i["started"]).total_seconds()) if i["started"] else "?"
+        s = f"- {i['name']}: running, up {up} (since {_hm(i['started'])})" if i["started"] else f"- {i['name']}: running"
+        if i["health"]:
+            s += f", health {i['health']}"
+        if i["restarts"]:
+            s += f", restarted by Docker {i['restarts']} time(s) since it was created"
+        return s
+    if i["status"] == "restarting":
+        return (f"- {i['name']}: CRASH-LOOPING (keeps restarting), {i['restarts']} restarts so far; "
+                f"last {_exit_txt(i)}")
+    when = f" {ago(i['finished'], now)}" if i["finished"] else ""
+    err = f"; Docker says: {i['error'][:150]}" if i["error"] else ""
+    return f"- {i['name']}: {i['status'].upper()}{when}, {_exit_txt(i)}{err}"
+
+
+def _pattern_lines(clusters, infos, now):
+    lines = []
+    total = len(infos)
+    for c in clusters:
+        n = len(c["names"])
+        if c["mass"]:
+            lines.append(f"- {_hm(c['first'])} ({ago(c['first'], now)}): {n} of {total} containers started "
+                         "within a few minutes -> the PC or Docker Desktop restarted (e.g. Windows update, "
+                         "power cut). Everything that came back up recovered by itself.")
+        else:
+            for name in c["names"]:
+                i = next(x for x in infos if x["name"] == name)
+                if i["status"] == "restarting":
+                    lines.append(f"- now: {name} is crash-looping ({i['restarts']} restarts so far).")
+                    continue
+                recreated = i["created"] and abs((i["started"] - i["created"]).total_seconds()) < 120
+                why = ("was recreated (an update or a settings change)" if recreated
+                       else f"was restarted on its own (by hand, an update script, or Docker after a crash; "
+                            f"Docker restart count {i['restarts']})")
+                lines.append(f"- {_hm(i['started'])} ({ago(i['started'], now)}): {name} {why}.")
+    return lines or ["- No container started in the last 48 h; nothing has restarted."]
+
+
+def containers_report():
+    now = datetime.now(timezone.utc)
+    infos = container_infos()
+    running = sum(1 for i in infos if i["status"] == "running")
+    bad = [i for i in infos if i["status"] != "running" or i["health"] == "unhealthy"]
+    lines = [f"CONTAINERS: {len(infos)} total, {running} running, {len(infos) - running} not running"
+             + (f", {sum(1 for i in infos if i['health'] == 'unhealthy')} unhealthy" if any(i['health'] == 'unhealthy' for i in infos) else "")
+             + ". Times are UTC."]
+    if bad:
+        lines.append("PROBLEMS:")
+        lines += [_status_line(i, now) for i in bad]
+    lines.append("ALL:")
+    lines += [_status_line(i, now) for i in infos if i not in bad]
+    lines.append("RESTARTS (last 48 h):")
+    lines += _pattern_lines(restart_clusters(infos, now), infos, now)
+    return "\n".join(lines)
+
+
+def _find_container(infos, service):
+    needle = (service or "").strip().lower()
+    if not needle:
+        return None, []
+    exact = [i for i in infos if i["name"].lower() == needle]
+    if exact:
+        return exact[0], []
+    alias = SERVICE_ALIASES.get(needle) or next(
+        (v for k, v in SERVICE_ALIASES.items() if needle in k or k in needle), None)
+    if alias:
+        hit = [i for i in infos if i["name"].lower() == alias]
+        if hit:
+            return hit[0], []
+    loose = [i for i in infos if needle.replace(" ", "-") in i["name"].lower()
+             or i["name"].lower() in needle.replace(" ", "-")]
+    if len(loose) == 1:
+        return loose[0], []
+    return None, loose
+
+
+def _log_lines(i, hours, limit, errors_only):
+    since = int(time.time() - hours * 3600)
+    raw = docker_get(f"/containers/{i['id']}/logs?stdout=1&stderr=1&timestamps=1&since={since}"
+                     f"&tail={limit if not errors_only else 2000}", raw=True)
+    out = []
+    for line in demux(raw, i["tty"]).splitlines():
+        ts, _, msg = line.partition(" ")
+        t = parse_docker_time(ts)
+        if t is None:
+            ts, msg = "", line
+        if not msg.strip():
+            continue
+        if errors_only and classify(strip_timestamps(ANSI_RE.sub("", msg))) is None:
+            continue
+        text = display(msg)
+        stamp = f"{t:%H:%M}" if t else "--:--"
+        if out and out[-1][2] == signature(text):
+            out[-1][3] += 1
+            continue
+        out.append([stamp, text, signature(text), 1])
+    out = out[-limit:]
+    return [f"{s} {txt}" + (f"  (x{n})" if n > 1 else "") for s, txt, _, n in out]
+
+
+def _cap(lines, header):
+    text = "\n".join(lines)
+    if len(text) <= DIAG_MAX_CHARS:
+        return text
+    keep = [header]
+    size = len(header)
+    for l in reversed(lines[1:]):
+        if size + len(l) + 1 > DIAG_MAX_CHARS - 40:
+            break
+        keep.insert(1, l)
+        size += len(l) + 1
+    keep.insert(1, "(older lines cut to keep this short)")
+    return "\n".join(keep)
+
+
+def logs_report(service, hours=24, lines=40, errors_only=False):
+    infos = container_infos()
+    i, candidates = _find_container(infos, service)
+    if not i:
+        names = ", ".join(x["name"] for x in (candidates or infos))
+        return f"LOGS: no single container matches '{service}'. Containers: {names}."
+    hours = min(max(hours, 0.25), 168)
+    lines = min(max(int(lines), 5), 150)
+    body = _log_lines(i, hours, lines, errors_only)
+    kind = "warnings/errors" if errors_only else "lines"
+    header = (f"LOGS {i['name']} (last {len(body)} {kind} from the past {hours:g} h; times UTC; "
+              "private values masked):")
+    if not body:
+        return header + "\n- (nothing" + (" that looks like a warning or error" if errors_only else "") + ")"
+    return _cap([header] + body, header)
+
+
+def diagnose_report(service):
+    now = datetime.now(timezone.utc)
+    infos = container_infos()
+    i, candidates = _find_container(infos, service)
+    clusters = restart_clusters(infos, now)
+    lines = [f"DIAGNOSIS for '{service}' (times UTC):"]
+
+    # Gatus view: use Gatus's own name for this container when we know it
+    rev = {v: k for k, v in GATUS_TO_CONTAINER.items()}
+    gatus_needle = rev.get(i["name"], i["name"].replace("-", " ")) if i else (service or "")
+    gatus = gatus_history(2, gatus_needle)
+    if gatus and gatus[0].startswith("HISTORY: no service") and gatus_needle != service:
+        gatus = gatus_history(2, service)
+    outages = []
+    try:
+        for ep in _fetch_gatus():
+            n = (ep.get("name", "") + " " + (ep.get("group") or "")).lower()
+            if gatus_needle.lower() in n:
+                outages += _outages(ep.get("events"), now)
+    except Exception:
+        pass
+
+    if not i and not candidates:
+        lines.append(f"- Not a Docker container (e.g. Jellyfin runs on Windows itself), so only Gatus's checks are available.")
+    elif not i:
+        lines.append(f"- Several containers match: {', '.join(x['name'] for x in candidates)}. Ask which one.")
+        return "\n".join(lines)
+    else:
+        lines.append("CONTAINER:")
+        lines.append(_status_line(i, now))
+    lines.append("GATUS (last 2 days):")
+    lines += ["  " + l for l in gatus[1:]] if len(gatus) > 1 else ["  " + gatus[0]]
+
+    # Explanation
+    verdict = []
+    if i:
+        if i["status"] == "restarting":
+            verdict.append(f"It is crash-looping: it starts, fails and restarts. The cause is in its error lines below ({_exit_txt(i)}).")
+        elif i["status"] != "running":
+            verdict.append(f"It is stopped ({_exit_txt(i)}). Start it with: docker compose up -d {i['name']}")
+        elif i["health"] == "unhealthy":
+            verdict.append("It is running but failing its own health check; see the error lines below.")
+    recent = [(s, e) for s, e in outages if (now - s).total_seconds() < 48 * 3600]
+    for s, e in recent[-3:]:
+        match = next((c for c in clusters if c["mass"]
+                      and abs((s - c["first"]).total_seconds()) < 900), None)
+        when = f"{_hm(s)} ({ago(s, now)})"
+        if i and i["status"] != "running" and not e:
+            verdict.append(f"The outage since {when} is caused by the container problem above.")
+        elif match:
+            verdict.append(f"The outage at {when} matches the PC/Docker Desktop restart at {_hm(match['first'])}: "
+                           "everything restarted at once" + (", and it recovered by itself." if e else ", but this one has NOT come back."))
+        elif i and i["started"] and abs((s - i["started"]).total_seconds()) < 900:
+            verdict.append(f"The outage at {when} matches this container restarting on its own at {_hm(i['started'])}.")
+        else:
+            verdict.append(f"The outage at {when} doesn't match any container restart"
+                           + (", so the container kept running and the app itself stopped answering for a while "
+                              "(overloaded, stuck, or a network hiccup)." if i else "."))
+    if i and i["status"] == "running" and i["health"] != "unhealthy" and not recent:
+        verdict.append("No problems in the last 2 days: running normally and Gatus saw no outages.")
+    lines.append("LIKELY EXPLANATION:")
+    lines += [f"- {v}" for v in verdict] or ["- Nothing conclusive from status and history alone."]
+
+    if i:
+        errs = _log_lines(i, 24, 15, errors_only=True)
+        lines.append(f"RECENT WARNINGS/ERRORS in its log (last 24 h, newest last):")
+        lines += [f"  {l}" for l in errs] or ["  (none)"]
+    return _cap(lines, lines[0])
+
+
 def load_state():
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
@@ -834,10 +1123,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(code, text)
         if url.path == "/climate":
             try:
-                hours = min(max(float(q.get("hours", ["24"])[0]), 0.5), 720)
+                hours = min(max(float(q.get("hours", ["24"])[0]), 0.5), 8760)
             except ValueError:
                 hours = 24
             return self._send(200, "\n".join(climate_lines(hours) or ["CLIMATE: no climate collector installed."]))
+        if url.path in ("/containers", "/logs", "/diagnose"):
+            service = (q.get("service", [""])[0] or "").strip()[:60]
+            try:
+                if url.path == "/containers":
+                    return self._send(200, containers_report())
+                if not service:
+                    return self._send(400, "Add ?service=<name>, e.g. ?service=homepage")
+                if url.path == "/diagnose":
+                    return self._send(200, diagnose_report(service))
+                hours = float(q.get("hours", ["24"])[0])
+                lines = int(q.get("lines", ["40"])[0])
+                errors = q.get("errors", ["0"])[0] in ("1", "true", "yes")
+                return self._send(200, logs_report(service, hours, lines, errors))
+            except ValueError:
+                return self._send(400, "hours and lines must be numbers")
+            except Exception as exc:
+                return self._send(502, f"Could not read Docker ({exc}).")
         if url.path == "/plugs":
             try:
                 hours = min(max(float(q.get("hours", ["24"])[0]), 0.5), 720)

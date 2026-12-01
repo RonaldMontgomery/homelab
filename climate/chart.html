@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Room climate</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --page: #f6f6f4;
+    --surface-1: #ffffff;
+    --border: #e4e4e0;
+    --grid: #ececea;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --limit: #9a9a96;
+    --series-1: #257de0;
+    --series-2: #f47230;
+    --series-3: #00b894;
+    --warn-bg: #fff4e0;
+    --warn-text: #7a4b00;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --page: #111111;
+      --surface-1: #191919;
+      --border: #2c2c2c;
+      --grid: #262626;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --limit: #6f6f6c;
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --series-3: #00a888;
+      --warn-bg: #3a2a0c;
+      --warn-text: #ffcf7a;
+    }
+  }
+  .viz-root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #111111; --surface-1: #191919; --border: #2c2c2c; --grid: #262626;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --limit: #6f6f6c;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
+    --warn-bg: #3a2a0c; --warn-text: #ffcf7a;
+  }
+  .viz-root[data-theme="light"] { color-scheme: light; }
+  /* Embedded in Homepage (?embed=1): no page chrome, transparent, fits the frame */
+  html.embed, html.embed body { background: transparent; overflow: hidden; }
+  .viz-root.embed { min-height: 0; background: transparent; padding: 2px 4px; }
+  .viz-root.embed[data-theme="dark"] { --grid: rgba(255,255,255,.08); --limit: rgba(255,255,255,.35);
+                                       --surface-1: #1e293b; --border: rgba(255,255,255,.12); }
+  .embed header, .embed .cards, .embed details, .embed .note, .embed .legend { display: none; }
+  .embed .wrap { max-width: none; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .embed .panel { background: transparent; border: 0; padding: 0; margin: 0; }
+  .embed .panel h2 { font-size: 12px; color: var(--text-secondary); font-weight: 500; margin-bottom: 4px; }
+  @media (max-width: 560px) { .embed .wrap { grid-template-columns: 1fr; gap: 6px; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .viz-root {
+    min-height: 100vh; background: var(--page); color: var(--text-primary);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 20px clamp(12px, 3vw, 32px) 40px;
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 0; font-weight: 650; }
+  .sub { color: var(--text-secondary); font-size: 13px; }
+  .ranges { margin-left: auto; display: flex; gap: 4px; background: var(--surface-1);
+            border: 1px solid var(--border); border-radius: 8px; padding: 3px; }
+  .ranges button { border: 0; background: transparent; color: var(--text-secondary);
+                   font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 6px; cursor: pointer; }
+  .ranges button[aria-pressed="true"] { background: var(--page); color: var(--text-primary); font-weight: 600; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .card .name { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .key { width: 16px; height: 0; border-top: 2px solid; border-radius: 2px; display: inline-block; }
+  .card .big { font-size: 28px; font-weight: 650; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+  .card .big span { color: var(--text-secondary); font-weight: 500; font-size: 20px; }
+  .card .meta, .card .range { color: var(--text-secondary); font-size: 13px; }
+  .card .range { margin-top: 8px; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; }
+  .card .range b { color: var(--text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px;
+           background: var(--warn-bg); color: var(--warn-text); margin-left: 6px; }
+  .panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+           padding: 14px 16px 8px; margin-bottom: 12px; position: relative; }
+  .panel h2 { font-size: 14px; margin: 0 0 2px; font-weight: 600; }
+  .panel .note { font-size: 12px; color: var(--text-secondary); }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--text-secondary); margin: 4px 0 2px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; }
+  svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+         border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12);
+         display: none; min-width: 150px; z-index: 2; }
+  .tip .when { color: var(--text-secondary); margin-bottom: 4px; }
+  .tip .row { display: flex; align-items: center; gap: 8px; }
+  .tip .row b { font-variant-numeric: tabular-nums; }
+  details { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 10px 16px; }
+  summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--grid); }
+  th { color: var(--text-secondary); font-weight: 600; }
+  .empty { padding: 40px 0; text-align: center; color: var(--text-secondary); }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<div class="wrap">
+  <header>
+    <h1>Room climate</h1>
+    <div class="sub" id="updated">Loading…</div>
+    <div class="ranges" role="group" aria-label="Time range">
+      <button data-h="24" aria-pressed="true">24 h</button>
+      <button data-h="168" aria-pressed="false">7 days</button>
+      <button data-h="720" aria-pressed="false">30 days</button>
+      <button data-h="8760" aria-pressed="false">1 year</button>
+    </div>
+  </header>
+
+  <div class="cards" id="cards"></div>
+
+  <div class="panel">
+    <h2>Temperature (°F)<span class="emb-range"></span></h2>
+    <div class="note" id="tnote"></div>
+    <div class="legend" id="leg1"></div>
+    <div id="chart-temp"></div>
+    <div class="tip" id="tip-temp"></div>
+  </div>
+  <div class="panel">
+    <h2>Humidity (% RH)<span class="emb-range"></span></h2>
+    <div class="note" id="hnote"></div>
+    <div class="legend" id="leg2"></div>
+    <div id="chart-hum"></div>
+    <div class="tip" id="tip-hum"></div>
+  </div>
+
+  <details>
+    <summary>Daily lows and highs (table)</summary>
+    <div id="table"></div>
+  </details>
+</div>
+</div>
+
+<script>
+const SVGNS = "http://www.w3.org/2000/svg";
+const COLORS = ["--series-1", "--series-2", "--series-3"];
+const params = new URLSearchParams(location.search);
+const EMBED = params.get("embed") === "1";
+let hours = Math.max(1, +params.get("hours") || 24), data = null;
+(() => {
+  const root = document.querySelector(".viz-root");
+  const theme = params.get("theme");
+  if (["dark", "light"].includes(theme)) root.dataset.theme = theme;
+  // The page root must declare the same color scheme as the page embedding it,
+  // or browsers paint an opaque white/black box behind an embedded (iframe) view.
+  document.documentElement.style.colorScheme = ["dark", "light"].includes(theme) ? theme : "light dark";
+  if (EMBED) { root.classList.add("embed"); document.documentElement.classList.add("embed"); }
+  document.querySelectorAll(".ranges button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.h === hours));
+})();
+
+const css = v => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(v).trim();
+const el = (tag, attrs = {}, parent) => {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (parent) parent.appendChild(n);
+  return n;
+};
+const h = (tag, cls, text, parent) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  if (parent) parent.appendChild(n);
+  return n;
+};
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const dayTimeFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+const dateTimeFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+const dateFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const monthFmt = new Intl.DateTimeFormat(undefined, { month: "short" });
+const fullDayFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
+const when = t => {
+  const age = Date.now() / 1000 - t;
+  return (age < 20 * 3600 ? timeFmt : age < 6 * 86400 ? dayTimeFmt : dateTimeFmt).format(new Date(t * 1000));
+};
+const ago = t => {
+  const s = Date.now() / 1000 - t;
+  if (s < 90) return "just now";
+  if (s < 5400) return Math.round(s / 60) + " min ago";
+  if (s < 172800) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " days ago";
+};
+
+function niceStep(range, target) {
+  const raw = range / target, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const m = raw / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p;
+}
+
+function xTicks(t0, t1) {
+  const ticks = [], d = new Date(t0 * 1000);
+  let fmt, stepH;
+  if (hours <= 24) { stepH = 3; fmt = timeFmt; d.setMinutes(0, 0, 0); d.setHours(Math.ceil(d.getHours() / 3) * 3); }
+  else if (hours <= 168) { stepH = 24; fmt = dayFmt; d.setHours(24, 0, 0, 0); }
+  else if (hours <= 720) { stepH = 24 * 5; fmt = dateFmt; d.setHours(24, 0, 0, 0); }
+  else { fmt = monthFmt; d.setHours(0, 0, 0, 0); d.setDate(1); d.setMonth(d.getMonth() + 1); }
+  while (d.getTime() / 1000 <= t1) {
+    ticks.push([d.getTime() / 1000, fmt.format(d)]);
+    if (stepH) d.setHours(d.getHours() + stepH); else d.setMonth(d.getMonth() + 1);
+  }
+  return ticks;
+}
+
+function draw(which) {
+  const idx = which === "temp" ? 1 : 2;
+  const band = data.step >= 86400;             // long ranges: daily average + low-high band
+  const [iLo, iHi] = which === "temp" ? [3, 4] : [5, 6];
+  const box = document.getElementById("chart-" + which);
+  const tip = document.getElementById("tip-" + which);
+  box.textContent = "";
+  const sensors = data.sensors.filter(s => s.points.length);
+  if (!sensors.length) { h("div", "empty", "No readings in this range yet.", box); return; }
+
+  const sideBySide = EMBED && innerWidth > 560;
+  const H = !EMBED ? 230 : Math.max(90, sideBySide ? innerHeight - 30 : (innerHeight - 60) / 2);
+  const W = box.clientWidth, m = { l: 34, r: EMBED ? 58 : 70, t: 8, b: 22 };
+  const t1 = data.now, t0 = t1 - data.hours * 3600;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of sensors) for (const p of s.points) {
+    lo = Math.min(lo, band ? p[iLo] : p[idx]); hi = Math.max(hi, band ? p[iHi] : p[idx]);
+  }
+  const L = data.limits, lim = which === "temp" ? [L.temp_low, L.temp_high] : [L.hum_low, L.hum_high];
+  const pad = Math.max((hi - lo) * 0.15, which === "temp" ? 2 : 3);
+  lo -= pad; hi += pad;
+  const shown = lim.filter(v => v >= lo - pad * 2 && v <= hi + pad * 2);
+  for (const v of shown) { lo = Math.min(lo, v - pad / 3); hi = Math.max(hi, v + pad / 3); }
+  const step = niceStep(hi - lo, 4);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+
+  const X = t => m.l + (t - t0) / (t1 - t0) * (W - m.l - m.r);
+  const Y = v => m.t + (hi - v) / (hi - lo) * (H - m.t - m.b);
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img",
+    "aria-label": (which === "temp" ? "Temperature" : "Humidity") + " chart" }, box);
+
+  for (let v = lo; v <= hi + 1e-9; v += step) {
+    el("line", { x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v), stroke: css("--grid"), "stroke-width": 1 }, svg);
+    el("text", { x: m.l - 6, y: Y(v) + 4, "text-anchor": "end" }, svg).textContent = +v.toFixed(1);
+  }
+  let lastX = -Infinity;
+  for (const [t, label] of xTicks(t0, t1)) {
+    if (X(t) < m.l + 10 || X(t) > W - m.r - 10) continue;
+    if (X(t) - lastX < (hours <= 24 ? 62 : 46)) continue;   // keep labels from colliding on phones
+    lastX = X(t);
+    el("line", { x1: X(t), x2: X(t), y1: H - m.b, y2: H - m.b + 4, stroke: css("--grid") }, svg);
+    el("text", { x: X(t), y: H - 6, "text-anchor": "middle" }, svg).textContent = label;
+  }
+  for (const v of shown) {
+    el("line", { x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v), stroke: css("--limit"),
+                 "stroke-width": 1, "stroke-dasharray": "4 4" }, svg);
+    el("text", { x: W - m.r + 6, y: Y(v) + 4 }, svg).textContent = "alert " + v;
+  }
+
+  const gap = data.step * 3.5;
+  const ends = [];
+  if (band) sensors.forEach(s => {
+    const color = css(COLORS[data.sensors.indexOf(s) % COLORS.length]);
+    let seg = [], prev = null;
+    const flush = () => {
+      if (seg.length > 1) {
+        const top = seg.map(p => X(p[0]).toFixed(1) + "," + Y(p[iHi]).toFixed(1));
+        const bot = seg.slice().reverse().map(p => X(p[0]).toFixed(1) + "," + Y(p[iLo]).toFixed(1));
+        el("path", { d: "M" + top.join("L") + "L" + bot.join("L") + "Z", fill: color, "fill-opacity": 0.14, stroke: "none" }, svg);
+      }
+      seg = [];
+    };
+    for (const p of s.points) { if (prev && p[0] - prev > gap) flush(); seg.push(p); prev = p[0]; }
+    flush();
+  });
+  sensors.forEach((s, i) => {
+    const color = css(COLORS[data.sensors.indexOf(s) % COLORS.length]);
+    let d = "", prev = null;
+    for (const p of s.points) {
+      d += (prev && p[0] - prev <= gap ? "L" : "M") + X(p[0]).toFixed(1) + "," + Y(p[idx]).toFixed(1);
+      prev = p[0];
+    }
+    el("path", { d, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round",
+                 "stroke-linecap": "round" }, svg);
+    const last = s.points[s.points.length - 1];
+    ends.push({ y: Y(last[idx]), x: X(last[0]), name: s.name });
+  });
+  ends.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 13) ends[i].y = ends[i - 1].y + 13;
+  // keep sensor names clear of the "alert" labels on the same right-hand edge
+  for (const v of shown) {
+    const ly = Y(v);
+    if (ends.some(e => Math.abs(e.y - ly) < 12)) {
+      const above = ends.filter(e => e.y <= ly), below = ends.filter(e => e.y > ly);
+      above.reverse().forEach((e, i) => { e.y = Math.min(e.y, ly - 12 - i * 13); });
+      below.forEach((e, i) => { e.y = Math.max(e.y, ly + 13 + i * 13); });
+    }
+  }
+  for (const e of ends) {
+    const t = el("text", { x: Math.min(e.x + 6, W - m.r + 6), y: e.y + 4 }, svg);
+    t.textContent = e.name;
+    t.style.fill = css("--text-primary");
+  }
+
+  // hover: crosshair + one tooltip listing every sensor at that time
+  const hair = el("line", { y1: m.t, y2: H - m.b, stroke: css("--text-secondary"), "stroke-width": 1, visibility: "hidden" }, svg);
+  const dots = sensors.map(s => el("circle", { r: 4, fill: css(COLORS[data.sensors.indexOf(s) % COLORS.length]),
+    stroke: css("--surface-1"), "stroke-width": 2, visibility: "hidden" }, svg));
+  const hit = el("rect", { x: m.l, y: 0, width: W - m.l - m.r, height: H, fill: "transparent" }, svg);
+  const nearest = (pts, t) => {
+    let a = 0, b = pts.length - 1;
+    while (b - a > 1) { const c = (a + b) >> 1; if (pts[c][0] < t) a = c; else b = c; }
+    return Math.abs(pts[a][0] - t) < Math.abs(pts[b][0] - t) ? pts[a] : pts[b];
+  };
+  const move = ev => {
+    const r = svg.getBoundingClientRect();
+    const px = (ev.clientX - r.left) * (W / r.width);
+    const t = t0 + (px - m.l) / (W - m.l - m.r) * (t1 - t0);
+    tip.textContent = "";
+    let shownT = null;
+    sensors.forEach((s, i) => {
+      const p = nearest(s.points, t);
+      if (Math.abs(p[0] - t) > gap) { dots[i].setAttribute("visibility", "hidden"); return; }
+      shownT = shownT ?? p[0];
+      dots[i].setAttribute("cx", X(p[0])); dots[i].setAttribute("cy", Y(p[idx]));
+      dots[i].setAttribute("visibility", "visible");
+      const row = h("div", "row", null, tip);
+      const k = h("span", "key", null, row); k.style.borderColor = css(COLORS[data.sensors.indexOf(s) % COLORS.length]);
+      h("b", null, which === "temp" ? p[1].toFixed(1) + "°F" : Math.round(p[2]) + "%", row);
+      h("span", null, s.name + (band ? (which === "temp"
+        ? ` (${p[3].toFixed(1)}–${p[4].toFixed(1)})` : ` (${Math.round(p[5])}–${Math.round(p[6])})`) : ""), row);
+    });
+    if (shownT == null) { hide(); return; }
+    tip.insertBefore(h("div", "when", band ? fullDayFmt.format(new Date(shownT * 1000)) + " · day average (low–high)"
+      : (data.step > 300 ? "around " : "") + when(shownT)), tip.firstChild);
+    hair.setAttribute("x1", X(shownT)); hair.setAttribute("x2", X(shownT)); hair.setAttribute("visibility", "visible");
+    tip.style.display = "block";
+    const xPx = box.offsetLeft + X(shownT) * (r.width / W);
+    let left = xPx + 12;
+    if (left + tip.offsetWidth > box.offsetLeft + box.clientWidth) left = xPx - 12 - tip.offsetWidth;
+    tip.style.left = left + "px";
+    tip.style.top = box.offsetTop + 10 + "px";
+  };
+  const hide = () => { tip.style.display = "none"; hair.setAttribute("visibility", "hidden");
+                       dots.forEach(d => d.setAttribute("visibility", "hidden")); };
+  hit.addEventListener("pointermove", move);
+  hit.addEventListener("pointerdown", move);
+  hit.addEventListener("pointerleave", hide);
+}
+
+function legend(id) {
+  const box = document.getElementById(id);
+  box.textContent = "";
+  if (data.sensors.length < 2) return;
+  data.sensors.forEach((s, i) => {
+    const item = h("span", null, null, box);
+    const k = h("span", "key", null, item); k.style.borderColor = css(COLORS[i % COLORS.length]);
+    item.appendChild(document.createTextNode(s.name));
+  });
+}
+
+function cards() {
+  const box = document.getElementById("cards");
+  box.textContent = "";
+  const label = { 24: "last 24 h", 168: "last 7 days", 720: "last 30 days", 8760: "last year" }[hours];
+  if (!data.sensors.length) {
+    h("div", "card", "No sensors named yet. Add them to climate\\sensors.txt.", box);
+    return;
+  }
+  data.sensors.forEach((s, i) => {
+    const c = h("div", "card", null, box);
+    const n = h("div", "name", null, c);
+    const k = h("span", "key", null, n); k.style.borderColor = css(COLORS[i % COLORS.length]);
+    n.appendChild(document.createTextNode(s.name));
+    if (s.now && s.now.offline) h("span", "badge", "⚠ Offline", n);
+    if (!s.now) { h("div", "meta", "No readings yet.", c); return; }
+    const big = h("div", "big", s.now.temp_f.toFixed(1) + "°F ", c);
+    h("span", null, s.now.hum + "%", big);
+    h("div", "meta", "Updated " + ago(s.now.t) + (s.now.batt != null ? " · battery " + s.now.batt + "%" : ""), c);
+    if (s.stats) {
+      const r = h("div", "range", null, c);
+      const add = (lbl, txt) => { h("span", null, lbl, r); const v = h("span", null, null, r); h("b", null, txt[0], v); v.appendChild(document.createTextNode(txt[1])); };
+      const st = s.stats;
+      add("Low", [st.t_low[0].toFixed(1) + "°F", " at " + when(st.t_low[1])]);
+      add("High", [st.t_high[0].toFixed(1) + "°F", " at " + when(st.t_high[1])]);
+      add("Humidity", [st.h_low[0] + "–" + st.h_high[0] + "%", " (avg " + st.h_avg + "%)"]);
+      h("div", "meta", label + (s.history_from && s.history_from > data.now - data.hours * 3600 + 10800
+        ? " (data since " + when(s.history_from) + ")" : ""), c);
+    }
+  });
+}
+
+function table() {
+  const box = document.getElementById("table");
+  box.textContent = "";
+  const t = h("table", null, null, box);
+  const head = h("tr", null, null, h("thead", null, null, t));
+  ["Day", "Sensor", "Low °F", "High °F", "Avg °F", "Humidity %"].forEach(x => h("th", null, x, head));
+  const body = h("tbody", null, null, t);
+  const days = {};
+  for (const s of data.sensors) for (const p of s.points) {
+    const d = new Date(p[0] * 1000); d.setHours(0, 0, 0, 0);
+    const key = d.getTime() + "|" + s.name;
+    const r = days[key] ??= { day: d, name: s.name, lo: Infinity, hi: -Infinity, sum: 0, n: 0, hlo: Infinity, hhi: -Infinity };
+    r.lo = Math.min(r.lo, p[3]); r.hi = Math.max(r.hi, p[4]); r.sum += p[1]; r.n++;
+    r.hlo = Math.min(r.hlo, p[5]); r.hhi = Math.max(r.hhi, p[6]);
+  }
+  Object.values(days).sort((a, b) => b.day - a.day || a.name.localeCompare(b.name)).forEach(r => {
+    const tr = h("tr", null, null, body);
+    [fullDayFmt.format(r.day), r.name, r.lo.toFixed(1), r.hi.toFixed(1), (r.sum / r.n).toFixed(1),
+     Math.round(r.hlo) + "–" + Math.round(r.hhi)].forEach(x => h("td", null, x, tr));
+  });
+  if (!body.children.length) h("div", "empty", "No data yet.", box);
+}
+
+function render() {
+  if (!data) return;
+  cards(); legend("leg1"); legend("leg2"); draw("temp"); draw("hum"); table();
+  const avg = data.step >= 86400 ? "Lines show each day's average; the shaded band is that day's low to high. "
+    : data.step > 300 ? `Lines show ${data.step / 60}-minute averages, so short spikes are smoothed. ` : "";
+  document.getElementById("tnote").textContent = avg + "Dashed lines are the alert limits.";
+  document.getElementById("hnote").textContent = avg + "Dashed lines are the alert limits.";
+  document.getElementById("updated").textContent = "Updated " + timeFmt.format(new Date()) + " · refreshes every 5 min";
+  if (EMBED) document.querySelectorAll(".emb-range").forEach(e => e.textContent =
+    " · last " + ({ 24: "24 h", 168: "7 days", 720: "30 days", 8760: "year" }[hours] || hours + " h"));
+}
+
+async function load() {
+  try {
+    const r = await fetch("api/series?hours=" + hours, { cache: "no-store" });
+    data = await r.json();
+    render();
+  } catch (e) {
+    document.getElementById("updated").textContent = "Couldn't load data (" + e.message + "). Retrying in 5 min.";
+  }
+}
+
+document.querySelectorAll(".ranges button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".ranges button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  hours = +b.dataset.h; load();
+}));
+let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(render, 150); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
+load(); setInterval(load, 5 * 60 * 1000);
+</script>
+</body>
+</html>

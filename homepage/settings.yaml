@@ -17,6 +17,9 @@ layout:
   Home:
     style: row
     columns: 3
+  Climate history:
+    style: row
+    columns: 1        # one wide card so the charts get the full width
   System:
     style: row
     columns: 3

@@ -38,9 +38,9 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **Shiori** | Bookmark manager that saves a copy of each page | `localhost:8083` |
 | **Diun** | Sends a Telegram message when a container has an update | no page |
 | **Zeroclaw** | AI assistant on Telegram: saves links to Shiori, sends a 7 am homelab summary, answers questions | Telegram (dashboard at `localhost:42617`) |
-| **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data | no page (`/digest`, `/status`, `/history`, `/speed`, `/weekly` and `/save` at `http://log-digest:8000` inside Docker) |
+| **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data; also gives the bot read-only troubleshooting reports | no page (`/digest`, `/status`, `/history`, `/diagnose`, `/containers`, `/logs`, `/speed`, `/weekly` and `/save` at `http://log-digest:8000` inside Docker) |
 | **Mosquitto** | Message broker the ESP32 sends room-sensor readings to (login required) | no page (port 1883 on your home network) |
-| **climate** | Turns Govee sensor readings into history, summaries and Telegram alerts | no page (`http://climate:8000` inside Docker) |
+| **climate** | Turns Govee sensor readings into history, charts, summaries and Telegram alerts | `localhost:8087` (charts) |
 | **plugs** | Reads Tuya smart plugs on your home network (no cloud) and switches the ones you allow | no page (`http://plugs:8000` inside Docker) |
 | **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs and Homepage read container status, and nothing else | no page |
 | **Homepage** | Start page with a tile for every app, live stats and running/stopped status | `localhost:8084` |
@@ -536,6 +536,23 @@ Ask things like "What was Jellyfin's uptime this month?", "When was Shiori last 
 
 **History is kept on disk.** Gatus stores it in `data\gatus\data.db`, so it survives restarts and is included in Backrest's backups. It keeps up to 1,000 up/down changes per service, which is roughly a year. History only starts from when storage was turned on. Until then, answers include a note saying how far back the data goes.
 
+### Troubleshooting questions (read-only)
+
+Ask things like "Why was Homepage down this morning?", "Is everything running?", "Did anything restart overnight?" or "Show me the errors in the MQTT log". The bot can **look but not fix**: it reads these log-digest reports and tells you the command to run if something needs doing.
+
+| Report | What it shows |
+|---|---|
+| `/diagnose?service=homepage` | The container's state, Gatus outages for the last 2 days, recent errors, and a **likely explanation**. For example, "the outage matches the PC/Docker restart at 7:14, recovered by itself", "crash-looping", or "stopped, exit code 137 (out of memory)". |
+| `/containers` | Every container's state, uptime and exit code, and what restarted when. A restart of everything at once means the PC or Docker Desktop restarted. One container restarting alone means an update, a manual restart, or a crash. |
+| `/logs?service=homepage&lines=40` | The last lines of one container's log, with times in UTC and private values masked like the digest. Add `&errors=1` for only warnings and errors. |
+
+Everyday names work too: `mqtt`, `dns`, `dashboard`, `bot`, `backups` and so on. These reports use the same read-only Docker access as the morning digest, so the bot still can't restart, stop or change anything.
+
+Test them yourself:
+```powershell
+docker exec log-digest python -I -c "import urllib.request;print(urllib.request.urlopen('http://localhost:8000/diagnose?service=homepage').read().decode())"
+```
+
 ### Internet speed questions and the Sunday report
 
 **Ask any time:** "How's my internet been?", "Was it slow last night?", "Speeds this week?". The bot asks log-digest for a few-line summary (median, slowest tests, failures). It never sees Speedtest Tracker's raw data or its token.
@@ -661,6 +678,28 @@ You get:
    ```
    This takes effect immediately. Only named sensors trigger alerts or show on Homepage, so a neighbour's sensor is ignored.
 4. If you use names other than `Hallway` and `Room`, update the `mappings` under **Room sensors** in `homepage\services.yaml`. The `field` is the name in lower case, with spaces as `_`.
+
+### History and charts
+
+**Chart page:** open **`localhost:8087`**, or click the **Room sensors** tile on Homepage. From your phone over Tailscale, use `http://<homelab Tailscale IP>:8087`.
+- **Current reading cards** for each room, with the low and high for the selected range and when each happened.
+- **Temperature and humidity charts**, with **24 h / 7 days / 30 days / 1 year** buttons.
+  - Hover, or tap on a phone, to read exact values.
+  - Dashed lines mark the alert limits.
+  - The 30-day and 1-year views show each day's average as a line, with a shaded band from that day's low to its high.
+- **A table of daily lows and highs** (click **Daily lows and highs**).
+- **Refreshes every 5 minutes**, and follows your phone or PC's light/dark setting.
+
+**On Homepage:** a wide **Climate history** card shows the last 24 hours of both charts, and its title opens the full page.
+- The card embeds the page with `?embed=1&theme=dark&hours=24`. Change `hours=24` to `168` in `homepage\services.yaml` for a 7-day view.
+- The chart is loaded by your browser, not by Homepage, so it uses the `HOMEPAGE_HOST` address from `.env`. That address must be reachable from whatever device you view Homepage on, which your Tailscale IP is.
+
+**How much is kept:**
+- **5-minute averages for 30 days,** then **hourly averages for a year**. Each hourly average keeps that hour's low and high, so record lows and highs survive.
+- About 1.5 MB for two sensors, in `data\climate\climate.json`, which Backrest backs up.
+- To keep longer, raise `LONG_HISTORY_DAYS` in `docker-compose.yml`, then run `docker compose up -d climate`.
+
+**Ask $5luxebox,** for example "When was it coldest last night?", "What was the hallway humidity range this month?" or "How warm did the room get this year?". It answers with the low and high and the time each happened, in local time.
 
 ### Changing alert limits
 
@@ -1026,6 +1065,7 @@ Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
 | 8085 | Speedtest Tracker |
 | 9898 | Backrest |
 | 1883 | Mosquitto MQTT broker (home network, for the ESP32) |
+| 8087 | Room climate charts |
 
 ### Security notes
 

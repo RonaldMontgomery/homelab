@@ -285,6 +285,10 @@ services:
       TEMP_HIGH_F: 85       # deg F
       ALERT_MINUTES: 15     # how long a reading must stay out of range before alerting
       STALE_MINUTES: 30     # sensor counts as offline after this long without a reading
+      HISTORY_DAYS: 30      # 5-minute detail kept this long...
+      LONG_HISTORY_DAYS: 365  # ...then hourly averages (with lows/highs) this long
+    ports:
+      - "8087:8000"         # chart page: http://<this PC>:8087
     volumes:
       - ./climate:/app:ro
       - ./data/climate:/data
@@ -299,7 +303,7 @@ services:
     image: homelab-plugs
     container_name: plugs
     labels:
-      diun.enable: "false"
+      diun.enable: "false"    # built locally, so there's no registry for Diun to check
     restart: unless-stopped
     command: ["python", "-u", "-I", "/app/plugs.py"]
     environment:
