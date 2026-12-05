@@ -91,10 +91,10 @@
           refreshInterval: 60000
           # field = the sensor's name from climate/sensors.txt, lower-case, spaces as _
           mappings:
-            - field: hallway
-              label: Hallway
-            - field: room
-              label: Room
+            - field: laundryroom
+              label: Laundry room
+            - field: mainroom
+              label: Main room
     - Smart plugs:
         icon: mdi-power-socket-us
         description: Tuya plugs, read locally

@@ -296,7 +296,7 @@ services:
       - mosquitto
 
   # plugs: reads Tuya smart plugs on the home network (no cloud) and lets
-  # $5luxebox switch the ones marked "control" in ./plugs/plugs.txt.
+  # the AI assistant switch the ones marked "control" in ./plugs/plugs.txt.
   # Device IDs and local keys: ./data/plugs/devices.json (from `py -m tinytuya wizard`).
   plugs:
     build: ./plugs            # python:3.12-alpine + tinytuya, built on first start

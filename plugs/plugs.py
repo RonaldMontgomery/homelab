@@ -5,7 +5,7 @@ Plugs are listed in /app/plugs.txt (name = IP address [, control]).
 Their device ID and local key come from /data/devices.json, made by `tinytuya wizard`.
 Both files are re-read every poll, so edits take effect within a minute.
 
-  GET  /plugs?hours=24   text summary for $5luxebox and the morning summary
+  GET  /plugs?hours=24   text summary for the AI assistant and the morning summary
   POST /set              {"plug": "Office", "state": "on" | "off"}  (only plugs marked "control")
   GET  /homepage         JSON for the Homepage tile, keyed by name slug
   GET  /fresh            200 if every plug answers, 503 if one hasn't for STALE_MINUTES (Gatus)
