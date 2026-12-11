@@ -125,6 +125,12 @@
           loadingStrategy: eager
 
 - System:
+    - Dockhand:
+        icon: mdi-update
+        href: http://localhost:8088
+        description: Automatic updates + vulnerability scans (opens on the homelab PC only)
+        server: my-docker
+        container: dockhand
     - Backrest:
         icon: mdi-backup-restore
         href: http://{{HOMEPAGE_VAR_HOST}}:9898

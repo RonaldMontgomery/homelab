@@ -68,6 +68,9 @@ services:
     environment:   # used by the Telegram alerts in gatus/config.yaml
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID}
+    networks:
+      - default
+      - dockhand   # so Gatus can check Dockhand, which is kept off the shared network
 
   # --- RSS reader ----------------------------------------------------------
   fusion:
@@ -314,6 +317,33 @@ services:
       - ./plugs:/app:ro
       - ./data/plugs:/data
 
+  # --- Automatic updates with vulnerability scanning ------------------------
+  # Dockhand: pulls new images on a schedule, scans them (Grype) BEFORE swapping,
+  # keeps the running container if the scan fails, and rolls back failed updates.
+  # It has FULL control of Docker, so:
+  #   - its page is published on 127.0.0.1 only (open it on this PC: http://localhost:8088)
+  #   - it sits on its own network; only Gatus can reach it
+  #   - turn on its login and two-factor authentication on first start (README)
+  dockhand:
+    image: fnsys/dockhand:latest
+    container_name: dockhand
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8088:3000"
+    environment:
+      TZ: ${TZ}
+      MINIMUM_RELEASE_AGE_HOURS: 72   # ignore images younger than 3 days (bad or hijacked releases are usually pulled by then)
+    group_add:
+      - "0"                           # lets its non-root user use the Docker socket on Docker Desktop
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data/dockhand:/app/data     # settings, update rules, scanner cache (backed up by Backrest)
+    networks:
+      - dockhand
+    labels:
+      diun.enable: "true"             # Diun tells you about Dockhand's own updates; update it by hand
+
 networks:
+  dockhand: {}       # Dockhand + Gatus only
   docker-api:
     internal: true   # no internet, and only socket-proxy and log-digest are on it

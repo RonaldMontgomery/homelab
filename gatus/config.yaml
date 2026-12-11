@@ -119,6 +119,15 @@ endpoints:
       - type: telegram
         description: "A smart plug stopped answering (unplugged, or its IP changed)"
 
+  - name: Dockhand
+    url: "http://dockhand:3000/"
+    interval: 5m
+    conditions:
+      - "[STATUS] < 500"
+    alerts:
+      - type: telegram
+        description: "Dockhand (automatic updates) is not responding"
+
   - name: MQTT broker
     url: "tcp://mosquitto:1883"
     interval: 5m

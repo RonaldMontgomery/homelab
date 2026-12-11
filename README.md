@@ -14,6 +14,7 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
   - a year of history
   - a chart page and a Homepage card
 - **Smart plugs, cloud-free.** Tuya plugs are read and switched locally with TinyTuya.
+- **Safe automatic updates.** Dockhand updates low-risk apps weekly, scans every new image for known vulnerabilities before switching, and holds back brand-new releases for 3 days.
 - **Uptime alerts and backups.** Gatus alerts go to Telegram, and Backrest takes nightly restic backups to a second drive.
 - **Nothing exposed to the internet.** Remote access is through Tailscale only, and every secret lives in `.env` or `data\`, which are never committed.
 
@@ -31,6 +32,7 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 - [Speedtest Tracker](#speedtest-tracker)
 - [Room sensors (Govee + ESP32)](#room-sensors-govee--esp32)
 - [Smart plugs](#smart-plugs)
+- [Automatic updates (Dockhand)](#automatic-updates-dockhand)
 - [Day-to-day use](#day-to-day-use)
 - [Saving changes to GitHub](#saving-changes-to-github)
 - [Backups](#backups)
@@ -57,6 +59,7 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **Mosquitto** | Message broker the ESP32 sends room-sensor readings to (login required) | no page (port 1883 on your home network) |
 | **climate** | Turns Govee sensor readings into history, charts, summaries and Telegram alerts | `localhost:8087` (charts) |
 | **plugs** | Reads Tuya smart plugs on your home network (no cloud) and switches the ones you allow | no page (`http://plugs:8000` inside Docker) |
+| **Dockhand** | Updates containers on a schedule, scanning each new image for known vulnerabilities before switching | `localhost:8088` (this PC only) |
 | **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs and Homepage read container status, and nothing else | no page |
 | **Homepage** | Start page with a tile for every app, live stats and running/stopped status | `localhost:8084` |
 | **Speedtest Tracker** | Tests your internet speed every 4 hours and graphs the history | `localhost:8085` |
@@ -844,6 +847,72 @@ The first start builds a small image with TinyTuya, which takes a minute. Then a
 
 ---
 
+## Automatic updates (Dockhand)
+
+[Dockhand](https://dockhand.pro) keeps containers up to date on a schedule.
+- **Safe-pull:** it pulls each new image, **scans it for known vulnerabilities (Grype) before touching the running container**, and only switches over if the scan passes. If it fails, the old container keeps running.
+- **Rollback:** an update that fails to start is rolled back.
+- **3-day hold:** `MINIMUM_RELEASE_AGE_HOURS: 72` holds back releases younger than three days. Broken or hijacked releases are usually pulled from the registry by then; in March 2026 a hijacked Trivy release was live on Docker Hub for a few days.
+
+**Why it's locked down:** Dockhand can create, change and delete any container, so it's effectively in charge of the whole PC.
+- Its page is published on **127.0.0.1 only**: open **http://localhost:8088** on the homelab PC itself.
+- It has its own network that only Gatus can reach. The AI assistant can't reach it.
+- **Turn on its login and two-factor authentication before anything else.**
+
+### 1. First start
+
+1. Apply the update (or `docker compose up -d dockhand`), then open **http://localhost:8088** on the homelab PC.
+2. **Login:**
+   - If it asks you to create an account, do so, with a long unique password from your password manager.
+   - If it opens straight to the dashboard, go to **Settings → Authentication**, turn authentication on and create your admin user.
+3. **Two-factor:** open your profile (top right) and turn on **two-factor authentication (TOTP)**. Scan the QR code with an authenticator app, and save the recovery codes in your password manager.
+4. **Environment:** in **Settings → Environments**, check there's a local environment using the Docker socket (`/var/run/docker.sock`). Add one if not. Open it and turn on **vulnerability scanning**, with **Grype** as the scanner (the default).
+
+### 2. Notifications to your alerts bot
+
+1. Go to **Settings → Notifications → Add → Apprise**, and enter this URL with your alerts bot's token and chat ID from `.env`:
+   ```
+   tgram://<TELEGRAM_BOT_TOKEN>/<TELEGRAM_CHAT_ID>
+   ```
+2. Turn on these events:
+   - updates applied
+   - updates blocked by the vulnerability scan
+   - updates failed or rolled back
+3. Use **Test** to check a message arrives. The token is stored encrypted in `data\dockhand`.
+
+### 3. Choose what updates itself
+
+Set each container's **auto-update** on its **Edit** page (bottom of the page). The suggested split follows one rule: anything whose failure would cut off DNS, alerts, backups or the assistant is updated by hand.
+
+| Tier | Containers | Setting |
+|---|---|---|
+| **Weekly, automatic** | dozzle, fusion, shiori, homepage, speedtest-tracker, beszel, beszel-agent, diun, mosquitto, log-digest, climate | Auto-update **on**, schedule **Sundays at 4:30 am** (after the 3:30 am backup) |
+| **Notify only** | adguard, gatus, backrest, zeroclaw, socket-proxy, dockhand | Auto-update **off**. Diun tells you; update them yourself after a quick look at the release notes |
+| **Never** | plugs | Built on this PC (`docker compose up -d --build plugs` rebuilds it) |
+
+**Vulnerability rule:** in the environment's update settings, choose to **block an update when the new image has more critical or high vulnerabilities than the running one**. A new image with known problems is held back until the publisher fixes it, and you get a notification saying why.
+
+**Rollback room:** keep image pruning off, or set it to monthly, so the previous image stays on disk in case you need to roll back by hand.
+
+### 4. Updating the "notify only" containers yourself
+
+When Diun reports an update for one of them:
+```powershell
+cd C:\repos\homelab
+docker compose pull adguard        # or gatus, backrest, zeroclaw ...
+docker compose up -d adguard
+```
+Or click **Update** on that container in Dockhand, which runs the same vulnerability scan first. For **zeroclaw**, also read *Updating Zeroclaw* above, because its settings format sometimes changes.
+
+### Troubleshooting
+
+- **Dockhand can't see any containers / "permission denied" on the Docker socket:** run `docker logs dockhand --tail 20`. If it mentions `/var/run/docker.sock`, remove the `group_add` lines and add `user: "0:0"` to the dockhand service instead, then run `docker compose up -d dockhand`.
+- **An update was blocked:** the notification says which vulnerabilities the new image added. Do nothing; Dockhand tries again on the next schedule, once the publisher ships a fixed image. To see the details, open the container in Dockhand and look at its scan results.
+- **Something broke after an automatic update:** ask the assistant "What restarted this week?" or "Why is fusion down?". The diagnosis shows when the container was recreated. Roll back in Dockhand (container → image history), or pin the previous version in `docker-compose.yml` (for example `image: ghcr.io/0x2e/fusion:v1.2.3`) and run `docker compose up -d fusion`.
+- **Locked out of Dockhand:** its users are in `data\dockhand\db`. Restore that folder from Backrest, or stop Dockhand, move `data\dockhand` aside and set it up again. Your containers keep running either way.
+
+---
+
 ## Day-to-day use
 
 ### Common commands
@@ -863,7 +932,7 @@ Run these from `C:\repos\homelab`:
 
 ### Updating apps
 
-When Diun tells you about an update, run:
+Dockhand updates most apps on its own every Sunday (see *Automatic updates*). For the rest, or to update everything at once by hand, run:
 
 ```powershell
 docker compose pull --ignore-buildable
@@ -1139,10 +1208,16 @@ Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
 | 9898 | Backrest |
 | 1883 | Mosquitto MQTT broker (home network, for the ESP32) |
 | 8087 | Room climate charts |
+| 8088 | Dockhand (published on `127.0.0.1` only, so it opens on the homelab PC itself) |
 
 ### Security notes
 
 - Docker Desktop makes these ports reachable from **any device on your home network**, and Dozzle and Gatus have **no login**. That's usually fine on a home network you trust.
+- **Dockhand has full control of Docker**, so it's the one app that's locked down extra tightly:
+  - published only on `127.0.0.1:8088`
+  - on its own network that only Gatus joins
+  - login with two-factor authentication
+  - it scans every image before updating, and ignores releases younger than 3 days
 - `socket-proxy` holds the Docker socket but allows **read-only** container and log access, and it sits on an internal network that only `log-digest` can reach.
 - Port **1883** (MQTT) is open to your home network for the ESP32. It requires the `MQTT_USER` / `MQTT_PASSWORD` login, and the firewall rule limits it to your local subnet.
 - Remote access is through **Tailscale only**. Nothing is exposed to the internet.

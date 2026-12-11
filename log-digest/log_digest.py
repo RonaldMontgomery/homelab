@@ -664,6 +664,7 @@ SERVICE_ALIASES = dict(GATUS_TO_CONTAINER, **{
     "speed test": "speedtest-tracker", "backups": "backrest", "backup": "backrest", "rss": "fusion",
     "bookmarks": "shiori", "dashboard": "homepage", "start page": "homepage", "logs": "dozzle",
     "sensors": "climate", "plugs": "plugs", "monitoring": "beszel",
+    "updates": "dockhand", "updater": "dockhand", "auto-update": "dockhand",
 })
 EXIT_CODES = {
     0: "exited normally (stopped on purpose, or the app finished)",
