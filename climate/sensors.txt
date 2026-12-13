@@ -15,3 +15,5 @@
 
 C5:85:C2:86:5F:26 = LaundryRoom
 C5:85:C6:46:3F:6D = MainRoom
+CE:1B:C3:86:4A:96 = UtilityCloset
+F1:97:82:46:22:1C = BackRoom

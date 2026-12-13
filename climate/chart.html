@@ -17,6 +17,9 @@
     --series-1: #257de0;
     --series-2: #f47230;
     --series-3: #00b894;
+    --series-4: #f2a600;
+    --series-5: #ee7fac;
+    --series-6: #008a17;
     --warn-bg: #fff4e0;
     --warn-text: #7a4b00;
   }
@@ -33,6 +36,9 @@
       --series-1: #338ced;
       --series-2: #e76624;
       --series-3: #00a888;
+      --series-4: #d28e05;
+      --series-5: #e24d8b;
+      --series-6: #0aac23;
       --warn-bg: #3a2a0c;
       --warn-text: #ffcf7a;
     }
@@ -42,6 +48,7 @@
     --page: #111111; --surface-1: #191919; --border: #2c2c2c; --grid: #262626;
     --text-primary: #efefef; --text-secondary: #9c9c9c; --limit: #6f6f6c;
     --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
+    --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23;
     --warn-bg: #3a2a0c; --warn-text: #ffcf7a;
   }
   .viz-root[data-theme="light"] { color-scheme: light; }
@@ -144,7 +151,7 @@
 
 <script>
 const SVGNS = "http://www.w3.org/2000/svg";
-const COLORS = ["--series-1", "--series-2", "--series-3"];
+const COLORS = ["--series-1", "--series-2", "--series-3", "--series-4", "--series-5", "--series-6"];
 const params = new URLSearchParams(location.search);
 const EMBED = params.get("embed") === "1";
 let hours = Math.max(1, +params.get("hours") || 24), data = null;

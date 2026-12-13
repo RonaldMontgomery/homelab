@@ -544,7 +544,8 @@ def series(hours):
     with lock:
         latest = dict(state["latest"])
     sensors = []
-    for name, mac in sorted((n, m) for m, n in names.items()):
+    # File order, not alphabetical: each sensor keeps its chart color when new ones are added below it
+    for mac, name in names.items():
         rows = stat_rows(mac, since)
         buckets = {}
         for r in rows:

@@ -95,6 +95,10 @@
               label: Laundry room
             - field: mainroom
               label: Main room
+            - field: UtilityCloset
+              label: Utility closet
+            - field: BackRoom
+              label: Back room
     - Smart plugs:
         icon: mdi-power-socket-us
         description: Tuya plugs, read locally
