@@ -7,6 +7,24 @@
 # {{HOMEPAGE_VAR_...}} values come from .env, so no passwords are stored in this file.
 
 - Network:
+    - Starlink:
+        icon: mdi-satellite-uplink
+        description: The dish's own view (outages in the last 24 h)
+        server: my-docker
+        container: starlink
+        widget:
+          type: customapi
+          url: http://starlink:8000/homepage
+          refreshInterval: 60000
+          mappings:
+            - field: state
+              label: State
+            - field: latency
+              label: Latency
+            - field: outages
+              label: Outages 24 h
+            - field: obstructed
+              label: Sky blocked
     - AdGuard Home:
         icon: adguard-home.png
         href: http://{{HOMEPAGE_VAR_HOST}}:8053

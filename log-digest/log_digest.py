@@ -23,6 +23,7 @@ HTTP endpoints (port 8000):
   GET /weekly            services + speed + climate + logs for the last 7 days (Sunday report)
   GET /climate?hours=24  room temperature/humidity summary from the climate collector
   GET /plugs?hours=24    smart plug states and on-time from the plugs collector
+  GET /starlink?hours=24 the Starlink dish's own view: outages and why, latency, data used
   POST /plugs/set        {"plug": "Office", "state": "on"|"off"} (only plugs marked control)
   GET /containers        every container's state, uptime, exit code, and what restarted when
   GET /logs?service=homepage&lines=40&hours=24[&errors=1]   recent log lines (masked)
@@ -61,6 +62,8 @@ SPEEDTEST_API_TOKEN = os.environ.get("SPEEDTEST_API_TOKEN", "").strip()
 SHIORI_URL = os.environ.get("SHIORI_URL", "http://shiori:8080").rstrip("/")
 CLIMATE_URL = os.environ.get("CLIMATE_URL", "http://climate:8000").rstrip("/")
 PLUGS_URL = os.environ.get("PLUGS_URL", "http://plugs:8000").rstrip("/")
+STARLINK_URL = os.environ.get("STARLINK_URL", "http://starlink:8000").rstrip("/")
+OUTAGE_MARGIN = 90  # seconds either side of a Starlink outage that still count as "during"
 SHIORI_USER = os.environ.get("SHIORI_BOT_USER", "").strip()
 SHIORI_PASSWORD = os.environ.get("SHIORI_BOT_PASSWORD", "")
 STATE_FILE = os.environ.get("STATE_FILE", "/data/state.json")
@@ -638,6 +641,30 @@ def plugs_lines(hours=24):
     return text.splitlines()
 
 
+def starlink_lines(hours=24):
+    """Starlink dish summary from the starlink collector; quiet if it isn't installed."""
+    try:
+        with urllib.request.urlopen(f"{STARLINK_URL}/starlink?hours={hours:g}", timeout=15) as resp:
+            text = resp.read().decode("utf-8", "replace").strip()
+    except urllib.error.URLError as exc:
+        if isinstance(getattr(exc, "reason", None), socket.gaierror):
+            return []
+        return [f"STARLINK: collector not reachable ({exc})."]
+    except Exception as exc:
+        return [f"STARLINK: collector not reachable ({exc})."]
+    return text.splitlines()
+
+
+def starlink_outages(hours=24):
+    """[(start, end), ...] in epoch seconds, or [] if there is no starlink collector."""
+    try:
+        with urllib.request.urlopen(f"{STARLINK_URL}/outages?hours={hours:g}", timeout=10) as resp:
+            evs = json.loads(resp.read())
+        return [(e["start"] - OUTAGE_MARGIN, e["end"] + OUTAGE_MARGIN) for e in evs if e.get("kind") == "outage"]
+    except Exception:
+        return []
+
+
 def plugs_set(body):
     req = urllib.request.Request(PLUGS_URL + "/set", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
@@ -655,7 +682,7 @@ def plugs_set(body):
 GATUS_TO_CONTAINER = {
     "adguard dns": "adguard", "zeroclaw assistant": "zeroclaw", "log digest": "log-digest",
     "speedtest tracker": "speedtest-tracker", "climate sensors": "climate",
-    "mqtt broker": "mosquitto", "smart plugs": "plugs",
+    "mqtt broker": "mosquitto", "smart plugs": "plugs", "starlink dish": "starlink",
 }
 # Everyday words people use for a service -> container name.
 SERVICE_ALIASES = dict(GATUS_TO_CONTAINER, **{
@@ -665,6 +692,7 @@ SERVICE_ALIASES = dict(GATUS_TO_CONTAINER, **{
     "bookmarks": "shiori", "dashboard": "homepage", "start page": "homepage", "logs": "dozzle",
     "sensors": "climate", "plugs": "plugs", "monitoring": "beszel",
     "updates": "dockhand", "updater": "dockhand", "auto-update": "dockhand",
+    "dish": "starlink", "satellite": "starlink",
 })
 EXIT_CODES = {
     0: "exited normally (stopped on purpose, or the app finished)",
@@ -984,9 +1012,13 @@ def build_digest(hours=WINDOW_HOURS, commit=False):
             problems.append(f"{name}: running but marked unhealthy")
 
         raw = docker_get(
-            f"/containers/{c['Id']}/logs?stdout=1&stderr=1&timestamps=0&since={since}", raw=True
+            f"/containers/{c['Id']}/logs?stdout=1&stderr=1&timestamps=1&since={since}", raw=True
         )
         for line in demux(raw, tty).splitlines():
+            stamp, _, rest = line.partition(" ")
+            logged_at = parse_docker_time(stamp)
+            if logged_at is not None:
+                line = rest
             if not line.strip():
                 continue
             level = classify(strip_timestamps(ANSI_RE.sub("", line)))
@@ -1003,9 +1035,13 @@ def build_digest(hours=WINDOW_HOURS, commit=False):
                     "level": level,
                     "example": display(line),
                     "count": 1,
+                    "times": [],
                 }
+                g = groups[key]
             else:
                 g["count"] += 1
+            if logged_at is not None and len(g["times"]) < 5000:
+                g["times"].append(logged_at.timestamp())
 
     with _lock:
         state_data = load_state()
@@ -1039,6 +1075,14 @@ def build_digest(hours=WINDOW_HOURS, commit=False):
             state_data["last_commit_date"] = today
             save_state(state_data)
 
+    # Which errors happened while Starlink itself was down?
+    outs = starlink_outages(hours)
+    for g in groups.values():
+        n = sum(1 for t in g["times"] if any(a <= t <= b for a, b in outs)) if outs else 0
+        g["during_outage"] = n
+        if n:
+            g["example"] += (f"  [{'all' if n == len(g['times']) else n} of these during Starlink outages]")
+
     ordered = sorted(
         groups.values(),
         key=lambda g: (not g["new"], g["level"] != "error", -g["count"]),
@@ -1046,11 +1090,13 @@ def build_digest(hours=WINDOW_HOURS, commit=False):
 
     clim = climate_lines(hours)
     plugs = plugs_lines(hours)
-    lines = gatus_summary(hours) + ([""] + clim if clim else []) + ([""] + plugs if plugs else []) + [""] + [
+    sky = starlink_lines(hours)
+    lines = (gatus_summary(hours) + ([""] + clim if clim else []) + ([""] + plugs if plugs else [])
+             + ([""] + sky if sky else []) + [""] + [
         f"Log digest for the last {hours:g} hours (generated {now:%Y-%m-%d %H:%M} UTC).",
         f"Containers checked: {len(checked)}. Distinct error/warning messages: {len(groups)} "
         f"in {len({g['container'] for g in groups.values()})} container(s).",
-    ]
+    ])
     if problems:
         lines.append("")
         lines.append("CONTAINER STATE:")
@@ -1145,6 +1191,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, "hours and lines must be numbers")
             except Exception as exc:
                 return self._send(502, f"Could not read Docker ({exc}).")
+        if url.path == "/starlink":
+            try:
+                hours = min(max(float(q.get("hours", ["24"])[0]), 1), 8760)
+            except ValueError:
+                hours = 24
+            return self._send(200, "\n".join(starlink_lines(hours) or ["STARLINK: no starlink collector installed."]))
         if url.path == "/plugs":
             try:
                 hours = min(max(float(q.get("hours", ["24"])[0]), 0.5), 720)

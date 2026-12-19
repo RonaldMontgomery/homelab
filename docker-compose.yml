@@ -317,6 +317,22 @@ services:
       - ./plugs:/app:ro
       - ./data/plugs:/data
 
+  # starlink: logs the Starlink dish's own view of the connection (read-only):
+  # outages and why (obstructed / no satellite / other), latency, data used.
+  # Runs the community starlink-grpc-tools image with our small collector script.
+  starlink:
+    image: ghcr.io/sparky8512/starlink-grpc-tools:latest
+    container_name: starlink
+    restart: unless-stopped
+    entrypoint: ["python3", "-u", "/collector/starlink.py"]
+    environment:
+      TZ: ${TZ}
+      STATUS_SECONDS: 30      # how often to ask the dish how it's doing
+      HISTORY_SECONDS: 900    # the dish keeps 15 minutes of per-second history
+    volumes:
+      - ./starlink:/collector:ro
+      - ./data/starlink:/data
+
   # --- Automatic updates with vulnerability scanning ------------------------
   # Dockhand: pulls new images on a schedule, scans them (Grype) BEFORE swapping,
   # keeps the running container if the scan fails, and rolls back failed updates.
