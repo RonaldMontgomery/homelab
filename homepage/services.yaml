@@ -113,9 +113,9 @@
               label: Laundry room
             - field: mainroom
               label: Main room
-            - field: UtilityCloset
+            - field: utilitycloset
               label: Utility closet
-            - field: BackRoom
+            - field: backroom
               label: Back room
     - Smart plugs:
         icon: mdi-power-socket-us
