@@ -157,3 +157,9 @@ endpoints:
     alerts:
       - type: telegram
         description: "Jellyfin on the Windows PC is down or slow"
+
+  - name: Lab laptop
+    url: "tcp://100.94.112.19:45876"   # the laptop's Beszel agent, over Tailscale
+    interval: 2m
+    conditions:
+      - "[CONNECTED] == true"
