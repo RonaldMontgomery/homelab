@@ -128,6 +128,14 @@ endpoints:
       - type: telegram
         description: "A smart plug stopped answering (unplugged, or its IP changed)"
 
+  - name: Wall panel
+    url: "http://panel:8000/health"
+    interval: 5m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+
   - name: Dockhand
     url: "http://dockhand:3000/"
     interval: 5m

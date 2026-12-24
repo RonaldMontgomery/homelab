@@ -891,6 +891,17 @@ The 15-minute totals fill in after the first quarter hour; the rest shows straig
 
 ---
 
+## Wall tablet panel
+
+`http://<this PC's Tailscale IP>:8089` shows rooms, plugs, internet and service health on one page, sized for a wall tablet. It reads the `climate`, `plugs`, `starlink` and `gatus` containers and stores nothing itself.
+
+- **Start it:** `docker compose up -d panel`.
+- **Switching plugs:** no login needed. Turning a plug off takes a second tap. Only plugs marked `control` in `plugs\plugs.txt` get a button.
+- **Who can switch:** `PANEL_SWITCHING` in `docker-compose.yml` is `open` (anyone who can open the page), `key` (each device enters `PANEL_KEY` from `.env` once) or `off` (display only).
+- **Leaving out a Gatus check:** add its name to `PANEL_IGNORE` in `docker-compose.yml`.
+
+---
+
 ## Automatic updates (Dockhand)
 
 [Dockhand](https://dockhand.pro) keeps containers up to date on a schedule.
@@ -1277,6 +1288,7 @@ Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
 | 9898 | Backrest |
 | 1883 | Mosquitto MQTT broker (home network, for the ESP32) |
 | 8087 | Room climate charts |
+| 8089 | Wall tablet panel |
 | 8088 | Dockhand (published on `127.0.0.1` only, so it opens on the homelab PC itself) |
 
 ### Security notes
@@ -1291,6 +1303,7 @@ Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
 - Port **1883** (MQTT) is open to your home network for the ESP32. It requires the `MQTT_USER` / `MQTT_PASSWORD` login, and the firewall rule limits it to your local subnet.
 - Remote access is through **Tailscale only**. Nothing is exposed to the internet.
 - The climate chart page (**8087**) has **no login** either. It only shows temperature and humidity.
+- The wall panel (**8089**) can be viewed without a login. Anyone who can open it can also switch plugs marked `control`, unless you change `PANEL_SWITCHING` in `docker-compose.yml`.
 - **The Telegram assistant** answers only Telegram accounts paired with `/bind`. To check, have someone else message it: it shouldn't answer them. Keep **Allow Groups** off in @BotFather unless you're using a group chat. Anyone with the bot token controls the bot, so if it leaks, use **@BotFather → /revoke**.
   - Even if someone got in, the bot can only read summaries, save public links, and switch plugs marked `control` in `plugs\plugs.txt`.
   - It can't run commands, restart containers or change settings.

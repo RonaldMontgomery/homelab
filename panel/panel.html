@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home panel</title>
+<!-- Plain ES5 and flexbox on purpose: old tablets have old browsers. No outside files. -->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #10181c; color: #e9efec; font-family: "Amazon Ember", Roboto, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; padding: 18px; -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  header { display: flex; align-items: baseline; padding: 0 6px 14px; }
+  #clock { font-size: 52px; font-weight: 300; line-height: 1; font-variant-numeric: tabular-nums; }
+  #date { font-size: 20px; color: #a3b3b0; margin-left: 16px; flex: 1; }
+  #link { font-size: 17px; color: #ffc46b; text-align: right; }
+  main { flex: 1; display: flex; min-height: 0; }
+  #rooms { flex: 3; display: flex; flex-wrap: wrap; align-content: stretch; }
+  #side { flex: 2; display: flex; flex-direction: column; }
+  .slot { width: 50%; padding: 6px; display: flex; }
+  .card { background: #1b272c; border-radius: 14px; padding: 16px 18px; flex: 1; min-width: 0; }
+  #side .card { margin: 6px; flex: 1 1 auto; }
+  .name { font-size: 18px; color: #a3b3b0; display: flex; justify-content: space-between; }
+  .flag { color: #ffc46b; font-weight: 600; text-align: right; }
+  .temp { font-size: 62px; font-weight: 300; line-height: 1.15; font-variant-numeric: tabular-nums; }
+  .hum { font-size: 22px; }
+  .sub { font-size: 16px; color: #a3b3b0; margin-top: 4px; }
+  .old .temp, .old .hum { color: #71827f; }
+  .big { font-size: 25px; margin-top: 4px; }
+  .warn { color: #ffc46b; }
+  .plug { display: flex; align-items: center; margin-top: 8px; }
+  .plug .what { flex: 1; min-width: 0; }
+  button {
+    font: inherit; font-size: 20px; font-weight: 600; min-width: 128px; min-height: 68px; padding: 0 16px;
+    border: 2px solid #56696a; border-radius: 12px; background: transparent; color: #e9efec;
+  }
+  button.on { background: #8fd6b4; border-color: #8fd6b4; color: #0d2019; }
+  button.sure { background: #ffc46b; border-color: #ffc46b; color: #2a1c00; }
+  button:disabled { opacity: .5; }
+  button:focus { outline: 3px solid #e9efec; outline-offset: 2px; }
+  #ask { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(6,10,12,.85); display: none;
+         align-items: flex-start; justify-content: center; padding-top: 40px; }
+  #ask form { background: #1b272c; border-radius: 14px; padding: 24px; width: 420px; max-width: 92%; }
+  #ask label { font-size: 21px; display: block; }
+  #ask input { font: inherit; font-size: 24px; width: 100%; margin: 14px 0 6px; padding: 12px; border-radius: 10px;
+               border: 2px solid #56696a; background: #10181c; color: #e9efec; }
+  #askmsg { min-height: 26px; color: #ffc46b; font-size: 17px; }
+  #ask .row { display: flex; justify-content: flex-end; margin-top: 10px; }
+  #ask .row button { margin-left: 12px; }
+  @media (max-height: 620px) {
+    body { padding: 10px; } header { padding-bottom: 6px; }
+    #clock { font-size: 40px; } .temp { font-size: 48px; } .card { padding: 11px 16px; }
+    button { min-height: 58px; }
+  }
+  @media (orientation: portrait) {
+    main { flex-direction: column; } #rooms, #side { flex: none; }
+    #date { font-size: 17px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div id="clock"></div><div id="date"></div><div id="link" role="status">Loading…</div>
+</header>
+<main>
+  <section id="rooms" aria-label="Rooms"></section>
+  <section id="side">
+    <div class="card"><div class="name">Plugs</div><div id="plugs"></div></div>
+    <div class="card"><div class="name">Internet</div><div id="internet"></div></div>
+    <div class="card"><div class="name">Homelab</div><div id="services"></div></div>
+  </section>
+</main>
+<div id="ask" role="dialog" aria-modal="true">
+  <form id="askform">
+    <label for="key">Panel key</label>
+    <input id="key" type="password" autocomplete="off" autocapitalize="none">
+    <div id="askmsg" role="alert"></div>
+    <div class="row"><button type="button" id="cancel">Cancel</button><button type="submit" class="on">Save</button></div>
+  </form>
+</div>
+<script>
+(function () {
+  var REFRESH = 15000, STORE = "panelKey";
+  var data = null, lastOk = 0, busy = null, sure = null, sureTimer = null, failed = {}, waiting = null, memKey = "";
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) { e.className = cls; }
+    if (text !== undefined && text !== null) { e.textContent = text; }
+    return e;
+  }
+  function clear(n) { while (n.firstChild) { n.removeChild(n.firstChild); } return n; }
+  function getKey() { try { return localStorage.getItem(STORE) || memKey; } catch (e) { return memKey; } }
+  function setKey(k) {
+    memKey = k;
+    try { if (k) { localStorage.setItem(STORE, k); } else { localStorage.removeItem(STORE); } } catch (e) {}
+  }
+
+  function call(method, path, body, key, done) {
+    var x = new XMLHttpRequest();
+    x.open(method, path);
+    x.timeout = method === "GET" ? 12000 : 60000;
+    if (key) { x.setRequestHeader("X-Panel-Key", encodeURI(key) === key ? key : ""); }
+    if (body) { x.setRequestHeader("Content-Type", "application/json"); }
+    x.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) {}
+      done(x.status, j);
+    };
+    x.onerror = x.ontimeout = function () { done(0, null); };
+    x.send(body ? JSON.stringify(body) : null);
+  }
+
+  function clock() {
+    var d = new Date(), h = d.getHours(), m = d.getMinutes();
+    $("clock").textContent = (h % 12 || 12) + ":" + (m < 10 ? "0" : "") + m;
+    $("date").textContent = d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+    var late = lastOk && Date.now() - lastOk > REFRESH * 3;
+    if (late) { $("link").textContent = "Can't reach the homelab. Showing readings from " + Math.round((Date.now() - lastOk) / 60000) + " min ago."; }
+  }
+
+  function drawRooms(list) {
+    var box = clear($("rooms"));
+    if (!list) { box.appendChild(el("div", "big warn", "No answer from the climate service")); return; }
+    list.forEach(function (r) {
+      var slot = el("div", "slot"), c = el("div", "card" + (r.offline ? " old" : "")), n = el("div", "name");
+      n.appendChild(el("span", "", r.name));
+      n.appendChild(el("span", "flag", r.offline ? "Sensor offline" : r.notes.join(", ")));
+      c.appendChild(n);
+      c.appendChild(el("div", "temp", r.temp === null ? "–" : Math.round(r.temp) + "°"));
+      c.appendChild(el("div", "hum", r.hum === null ? "No readings yet" : r.hum + "% humidity"));
+      if (r.low !== undefined) { c.appendChild(el("div", "sub", "24 h: " + Math.round(r.low) + "° to " + Math.round(r.high) + "°")); }
+      slot.appendChild(c); box.appendChild(slot);
+    });
+  }
+
+  function drawPlugs(list) {
+    var box = clear($("plugs"));
+    if (!list) { box.appendChild(el("div", "big warn", "No answer from the plug service")); return; }
+    if (!list.length) { box.appendChild(el("div", "sub", "No plugs listed")); }
+    list.forEach(function (p) {
+      var row = el("div", "plug"), what = el("div", "what"), on = p.state === "on", known = on || p.state === "off";
+      what.appendChild(el("div", "big", p.name));
+      what.appendChild(el("div", "sub" + (failed[p.name] || !known ? " warn" : ""),
+        failed[p.name] || (known ? (on ? "On" : "Off") + (p.watts ? ", " + p.watts : "") : p.state === "offline" ? "Not answering" : "Waiting for a reading")));
+      row.appendChild(what);
+      if (p.control) {
+        var label = busy === p.name ? "Switching…" : sure === p.name ? "Tap to confirm" : on ? "Turn off" : "Turn on";
+        var b = el("button", sure === p.name ? "sure" : on ? "on" : "", label);
+        b.disabled = !!busy || !known;
+        b.onclick = function () { tap(p, on); };
+        row.appendChild(b);
+      }
+      box.appendChild(row);
+    });
+  }
+
+  function drawInternet(i) {
+    var box = clear($("internet"));
+    if (!i) { box.appendChild(el("div", "big warn", "No answer from Starlink monitoring")); return; }
+    var ok = i.state === "Connected";
+    box.appendChild(el("div", "big" + (ok ? "" : " warn"), i.state + (ok && i.latency !== "-" ? ", " + i.latency : "")));
+    box.appendChild(el("div", "sub", i.outages === "0" ? "No outages in 24 h" : "Outages in 24 h: " + i.outages));
+  }
+
+  function drawServices(s) {
+    var box = clear($("services"));
+    if (!s) { box.appendChild(el("div", "big warn", "No answer from Gatus")); return; }
+    if (!s.down.length) {
+      box.appendChild(el("div", "big", s.up ? "All running" : "Waiting for checks"));
+      box.appendChild(el("div", "sub", s.up + " checks passing"));
+    } else {
+      box.appendChild(el("div", "big warn", s.down.length + " down"));
+      box.appendChild(el("div", "sub", s.down.slice(0, 4).join(", ") + (s.down.length > 4 ? " and " + (s.down.length - 4) + " more" : "")));
+    }
+  }
+
+  function draw() {
+    if (!data) { return; }
+    drawRooms(data.rooms); drawPlugs(data.plugs); drawInternet(data.internet); drawServices(data.services);
+  }
+  function got(state) { data = state; lastOk = Date.now(); $("link").textContent = ""; draw(); }
+
+  function refresh() {
+    if (busy) { return; }
+    call("GET", "/api/state", null, null, function (code, j) {
+      if (code === 200 && j) { if (!busy) { got(j); } }
+      else if (!lastOk) { $("link").textContent = "Can't reach the homelab. Retrying…"; }
+    });
+  }
+
+  // Turning off takes a second tap, so brushing past the tablet can't cut power.
+  function tap(p, on) {
+    delete failed[p.name];
+    clearTimeout(sureTimer);
+    if (on && sure !== p.name) {
+      sure = p.name;
+      sureTimer = setTimeout(function () { sure = null; draw(); }, 4000);
+      draw(); return;
+    }
+    sure = null;
+    send(p.name, on ? "off" : "on");
+  }
+
+  function send(name, state) {
+    var key = data.needs_key ? getKey() : "open";
+    if (!key) { waiting = [name, state]; ask(""); draw(); return; }
+    busy = name; draw();
+    call("POST", "/api/plug", { plug: name, state: state }, key, function (code, j) {
+      busy = null;
+      if (code === 401) { setKey(""); waiting = [name, state]; ask(j.message); draw(); return; }
+      if (code !== 200) { failed[name] = (j && j.message) || "No answer. Check the plug before trying again."; setTimeout(function () { delete failed[name]; draw(); }, 15000); }
+      if (j && j.state) { got(j.state); } else { draw(); }
+    });
+  }
+
+  function ask(msg) { $("askmsg").textContent = msg; $("key").value = ""; $("ask").style.display = "flex"; $("key").focus(); }
+  function closeAsk() { $("ask").style.display = "none"; $("key").blur(); }
+  $("cancel").onclick = function () { waiting = null; closeAsk(); };
+  $("askform").onsubmit = function (e) {
+    e.preventDefault();
+    var k = $("key").value.trim();
+    if (!k) { return; }
+    call("POST", "/api/key", null, k, function (code, j) {
+      if (code !== 200) { $("askmsg").textContent = (j && j.message) || "Can't reach the homelab."; return; }
+      setKey(k); closeAsk();
+      if (waiting) { var w = waiting; waiting = null; send(w[0], w[1]); }
+    });
+  };
+
+  clock(); setInterval(clock, 1000);
+  refresh(); setInterval(refresh, REFRESH);
+})();
+</script>
+</body>
+</html>

@@ -333,6 +333,26 @@ services:
       - ./starlink:/collector:ro
       - ./data/starlink:/data
 
+  # --- Wall tablet -----------------------------------------------------------
+  # panel: one page for a wall tablet: rooms, plugs, internet, service health.
+  # No login: anyone on the home network or tailnet can look and switch plugs.
+  # It can only switch plugs marked "control" in ./plugs/plugs.txt.
+  panel:
+    image: python:3.12-alpine
+    container_name: panel
+    restart: unless-stopped
+    command: ["python", "-u", "-I", "/app/panel.py"]
+    environment:
+      TZ: ${TZ}
+      PANEL_SWITCHING: "open"         # open = anyone, key = needs PANEL_KEY, off = display only
+      PANEL_KEY: ${PANEL_KEY:-}       # only used with "key"
+      PANEL_IGNORE: "Lab laptop"      # Gatus checks to leave out (comma-separated)
+    ports:
+      - "8089:8000"                   # http://<this PC's Tailscale IP>:8089
+    volumes:
+      - ./panel:/app:ro
+      - ./plugs:/plugs:ro             # plugs.txt, for names and which may be switched
+
   # --- Automatic updates with vulnerability scanning ------------------------
   # Dockhand: pulls new images on a schedule, scans them (Grype) BEFORE swapping,
   # keeps the running container if the scan fails, and rolls back failed updates.
