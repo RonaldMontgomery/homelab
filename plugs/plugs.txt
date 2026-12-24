@@ -11,3 +11,4 @@
 # Changes take effect within a minute; no restart needed.
 
 Office = 192.168.1.172, control
+Kiosk = 192.168.1.217
