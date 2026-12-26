@@ -67,6 +67,7 @@ BUCKET_SECONDS = 300
 PORT = int(os.environ.get("PORT", "8000"))
 DATA_FILE = os.environ.get("DATA_FILE", "/data/climate.json")
 SENSORS_FILE = os.environ.get("SENSORS_FILE", "/app/sensors.txt")
+LIMITS_FILE = os.environ.get("LIMITS_FILE", "/app/limits.txt")   # optional per-room alert limits
 CHART_FILE = os.environ.get("CHART_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "chart.html"))
 HUM_MARGIN = 3.0   # % RH a reading must come back inside the limit before "back to normal"
 TEMP_MARGIN = 2.0  # deg F
@@ -112,6 +113,63 @@ def load_names():
     except FileNotFoundError:
         pass
     return names
+
+
+LIMIT_KEYS = ("temp_low", "temp_high", "hum_low", "hum_high")
+_limits_warned = set()
+
+
+def default_limits():
+    return {"temp_low": TEMP_LOW_F, "temp_high": TEMP_HIGH_F,
+            "hum_low": HUMIDITY_LOW, "hum_high": HUMIDITY_HIGH}
+
+
+def load_limits():
+    """Read limits.txt -> ({key: value} for "*", {room slug: {key: value}}). Re-read on every use."""
+    everyone, rooms = {}, {}
+    try:
+        with open(LIMITS_FILE, encoding="utf-8-sig") as f:
+            for raw in f:
+                line = raw.split("#", 1)[0].strip()
+                if ":" not in line:
+                    continue
+                room, rest = (x.strip() for x in line.split(":", 1))
+                vals = {}
+                for part in re.split(r"[,\s]+", rest):
+                    if not part:
+                        continue
+                    key, _, val = part.partition("=")
+                    key = key.strip().lower()
+                    try:
+                        if key not in LIMIT_KEYS:
+                            raise ValueError
+                        vals[key] = float(val)
+                    except ValueError:
+                        if part not in _limits_warned:
+                            _limits_warned.add(part)
+                            log(f"limits.txt: ignoring '{part}' (use temp_low, temp_high, hum_low or hum_high = a number)")
+                if room == "*":
+                    everyone.update(vals)
+                elif room:
+                    rooms.setdefault(room_key(room), {}).update(vals)
+    except FileNotFoundError:
+        pass
+    return everyone, rooms
+
+
+def room_key(name):
+    """'Utility Closet', 'utility_closet' and 'UtilityCloset' all match."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def limits_for(name, loaded=None):
+    """The alert limits for one room: compose defaults, then "*", then that room's own line."""
+    everyone, rooms = loaded or load_limits()
+    lim = default_limits()
+    lim.update(everyone)
+    if name != "*":
+        lim.update(rooms.get(room_key(name), {}))
+    return lim
 
 
 def slug(name):
@@ -215,9 +273,10 @@ def send_telegram(text):
 def check_alerts(mac, name, temp_c, hum, now):
     """Alert only for named sensors, after the condition lasts ALERT_MINUTES."""
     temp_f = c_to_f(temp_c)
+    lim = limits_for(name)
     checks = [
-        ("humidity", hum, HUMIDITY_HIGH, HUMIDITY_LOW, HUM_MARGIN, "% RH", f"{hum:.0f}%"),
-        ("temperature", temp_f, TEMP_HIGH_F, TEMP_LOW_F, TEMP_MARGIN, "°F", f"{temp_f:.1f}°F"),
+        ("humidity", hum, lim["hum_high"], lim["hum_low"], HUM_MARGIN, "% RH", f"{hum:.0f}%"),
+        ("temperature", temp_f, lim["temp_high"], lim["temp_low"], TEMP_MARGIN, "°F", f"{temp_f:.1f}°F"),
     ]
     messages = []
     with lock:
@@ -531,7 +590,15 @@ def climate_summary(hours=24):
             for mac, v in sorted(unnamed, key=lambda x: -x[1]["t"])[:6]
         )
         lines.append(f"Unnamed sensors heard (could be a neighbour's): {heard}")
-    lines.append(f"Alert limits: humidity {HUMIDITY_LOW:g}–{HUMIDITY_HIGH:g}%, temperature {TEMP_LOW_F:g}–{TEMP_HIGH_F:g}°F.")
+    loaded = load_limits()
+    base = limits_for("*", loaded)
+    lines.append(f"Alert limits: humidity {base['hum_low']:g}–{base['hum_high']:g}%, "
+                 f"temperature {base['temp_low']:g}–{base['temp_high']:g}°F.")
+    for name in names.values():
+        own = limits_for(name, loaded)
+        if own != base:
+            lines.append(f"  {name}: humidity {own['hum_low']:g}–{own['hum_high']:g}%, "
+                         f"temperature {own['temp_low']:g}–{own['temp_high']:g}°F.")
     return "\n".join(lines)
 
 
@@ -541,6 +608,7 @@ def series(hours):
     since = now - hours * 3600
     step = 300 if hours <= 30 else 1800 if hours <= 200 else 86400  # long ranges: daily, with low-high band
     names = load_names()
+    loaded = load_limits()
     with lock:
         latest = dict(state["latest"])
     sensors = []
@@ -572,10 +640,11 @@ def series(hours):
                         "offline": now - cur["t"] > STALE_MINUTES * 60}
         sensors.append({"name": name, "points": pts, "now": now_info,
                         "stats": extremes(rows) if rows else None,
-                        "history_from": rows[0][0] if rows else None})
+                        "history_from": rows[0][0] if rows else None,
+                        "limits": limits_for(name, loaded)})
+    # Top-level "limits" = the shared default (the chart's dashed lines); each sensor has its own.
     return {"hours": hours, "step": step, "now": now, "sensors": sensors,
-            "limits": {"temp_low": TEMP_LOW_F, "temp_high": TEMP_HIGH_F,
-                       "hum_low": HUMIDITY_LOW, "hum_high": HUMIDITY_HIGH}}
+            "limits": limits_for("*", loaded)}
 
 
 def homepage_json():
@@ -659,8 +728,8 @@ def main():
     load_data()
     threading.Thread(target=mqtt_loop, daemon=True).start()
     threading.Thread(target=saver_loop, daemon=True).start()
-    log(f"HTTP on :{PORT}; alert limits humidity {HUMIDITY_LOW:g}-{HUMIDITY_HIGH:g}%, "
-        f"temperature {TEMP_LOW_F:g}-{TEMP_HIGH_F:g}F after {ALERT_MINUTES:g} min")
+    log(f"HTTP on :{PORT}; default alert limits humidity {HUMIDITY_LOW:g}-{HUMIDITY_HIGH:g}%, "
+        f"temperature {TEMP_LOW_F:g}-{TEMP_HIGH_F:g}F after {ALERT_MINUTES:g} min; per-room limits: {LIMITS_FILE}")
     try:
         ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
     finally:

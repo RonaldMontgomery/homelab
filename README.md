@@ -756,7 +756,15 @@ You get:
 
 ### Changing alert limits
 
-Edit the `HUMIDITY_*`, `TEMP_*` and `ALERT_MINUTES` values under `climate` in `docker-compose.yml`, then run `docker compose up -d climate`.
+**Per room:** edit `climate\limits.txt`. It takes effect on the next reading, with no restart.
+```
+*: hum_low=20                    # new default for every room
+BackRoom: temp_low=38            # unheated room: only warn near freezing
+UtilityCloset: temp_low=38
+```
+The keys are `temp_low` and `temp_high` (°F), and `hum_low` and `hum_high` (% RH). Room names come from `sensors.txt`; capitals and spaces don't matter. The assistant's climate answers and the wall panel use each room's own limits. The chart's dashed lines show the shared default.
+
+**Defaults for every room:** edit the `HUMIDITY_*`, `TEMP_*` and `ALERT_MINUTES` values under `climate` in `docker-compose.yml`, then run `docker compose up -d climate`.
 
 ### Troubleshooting
 

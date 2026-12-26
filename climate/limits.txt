@@ -1,0 +1,16 @@
+# Per-room alert limits. Read live: changes take effect on the next reading, no restart needed.
+#
+# Format:   Room: key=value, key=value
+#   Room  = the name from sensors.txt (capitals and spaces don't matter)
+#   keys  = temp_low, temp_high (°F) and hum_low, hum_high (% RH)
+#   "*"   = changes the default for every room
+#
+# Anything not set here uses the defaults in docker-compose.yml
+# (HUMIDITY_LOW/HIGH, TEMP_LOW_F/TEMP_HIGH_F).
+
+# Colorado winter: indoor air is normally 20-30% with the heating on.
+*: hum_low=20
+
+# Unheated rooms: only warn when they get close to freezing (pipes).
+BackRoom: temp_low=38
+UtilityCloset: temp_low=38

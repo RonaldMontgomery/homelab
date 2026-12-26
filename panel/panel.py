@@ -77,6 +77,7 @@ def rooms():
     out = []
     for s in data["sensors"]:
         now, stats = s.get("now"), s.get("stats")
+        lim = s.get("limits") or data["limits"]   # per-room limits from climate/limits.txt
         room = {"name": pretty(s["name"]), "temp": None, "hum": None, "notes": [], "offline": True}
         if now:
             room.update(temp=now["temp_f"], hum=now["hum"], offline=bool(now.get("offline")))
