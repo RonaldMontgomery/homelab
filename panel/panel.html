@@ -41,6 +41,29 @@
   button.sure { background: #ffc46b; border-color: #ffc46b; color: #2a1c00; }
   button:disabled { opacity: .5; }
   button:focus { outline: 3px solid #e9efec; outline-offset: 2px; }
+  #weather { display: flex; align-items: center; margin: 0 6px 6px; padding: 10px 18px; background: #1b272c;
+             border-radius: 14px; }
+  #weather .now { flex: 4; display: flex; align-items: center; min-width: 0; }
+  #weather .now svg { width: 64px; height: 64px; margin-right: 14px; flex: none; }
+  #weather .temp { margin-right: 18px; }
+  #weather .days { flex: 5; display: flex; }
+  .day { flex: 1; text-align: center; font-size: 18px; white-space: nowrap; }
+  .day svg { width: 38px; height: 38px; display: block; margin: 2px auto; }
+  .dim { color: #a3b3b0; }
+  .wet { color: #8ec5f2; }
+  #forecast { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: #10181c; display: none;
+              flex-direction: column; padding: 18px 24px; overflow-y: auto; }
+  #forecast .top { display: flex; align-items: center; flex: none; }
+  #forecast .top .what { flex: 1; min-width: 0; }
+  #forecast .card { flex: none; margin-top: 12px; }
+  #hours { display: flex; }
+  #hours .day svg { margin: 6px auto; }
+  .week { display: flex; align-items: center; font-size: 21px; min-height: 48px; }
+  .week + .week { border-top: 1px solid #2c3b41; }
+  .week svg { width: 36px; height: 36px; margin-right: 14px; flex: none; }
+  .week .d { width: 120px; } .week .t { flex: 1; min-width: 0; }
+  .week .p { width: 190px; text-align: right; } .week .hl { width: 150px; text-align: right; font-variant-numeric: tabular-nums; }
+  #credit { font-size: 14px; color: #a3b3b0; margin-top: 10px; flex: none; }
   #ask { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(6,10,12,.85); display: none;
          align-items: flex-start; justify-content: center; padding-top: 40px; }
   #ask form { background: #1b272c; border-radius: 14px; padding: 24px; width: 420px; max-width: 92%; }
@@ -54,10 +77,17 @@
     body { padding: 10px; } header { padding-bottom: 6px; }
     #clock { font-size: 40px; } .temp { font-size: 48px; } .card { padding: 11px 16px; }
     button { min-height: 58px; }
+    #weather { padding: 4px 16px; } #weather .now svg { width: 52px; height: 52px; }
+    #weather .sub { margin-top: 0; } .day { font-size: 16px; } .day svg { width: 30px; height: 30px; margin: 0 auto; }
+    #forecast { padding: 10px 16px; } #forecast .card { margin-top: 8px; padding: 6px 16px; }
+    .week { min-height: 40px; font-size: 19px; } .week svg { width: 30px; height: 30px; } #credit { margin-top: 6px; }
   }
   @media (orientation: portrait) {
     main { flex-direction: column; } #rooms, #side { flex: none; }
     #date { font-size: 17px; }
+    #weather { flex-wrap: wrap; } #weather .now, #weather .days { flex: 1 1 100%; }
+    #hours { flex-wrap: wrap; } #hours .day { flex: 0 0 16.6%; margin-bottom: 8px; }
+    .week { font-size: 18px; } .week .d { width: 100px; } .week .p { width: 140px; } .week .hl { width: 90px; }
   }
 </style>
 </head>
@@ -65,6 +95,7 @@
 <header>
   <div id="clock"></div><div id="date"></div><div id="link" role="status">Loading…</div>
 </header>
+<section id="weather" role="button" aria-label="Weather. Tap for the full forecast."></section>
 <main>
   <section id="rooms" aria-label="Rooms"></section>
   <section id="side">
@@ -73,6 +104,13 @@
     <div class="card"><div class="name">Homelab</div><div id="services"></div></div>
   </section>
 </main>
+<div id="forecast" role="dialog" aria-label="Forecast">
+  <div class="top"><div class="what"><div class="big" id="fnow"></div><div class="sub" id="fmore"></div></div>
+    <button type="button" id="fclose">Close</button></div>
+  <div class="card" id="hours"></div>
+  <div class="card" id="week"></div>
+  <div id="credit"></div>
+</div>
 <div id="ask" role="dialog" aria-modal="true">
   <form id="askform">
     <label for="key">Panel key</label>
@@ -179,9 +217,123 @@
     }
   }
 
+  // ---- weather. Icons are drawn here so the page needs no outside files.
+  var SUN = "#ffc46b", CLOUD = "#b9c7c9", RAIN = "#8ec5f2", SNOW = "#ffffff";
+  function lines(xs, y1, y2, slant, color) {
+    return xs.map(function (x) {
+      return '<path d="M' + x + " " + y1 + "L" + (x - slant) + " " + y2 + '" stroke="' + color + '" stroke-width="3" stroke-linecap="round"/>';
+    }).join("");
+  }
+  function dots(list) {
+    return list.map(function (p) { return '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="2.6" fill="' + SNOW + '"/>'; }).join("");
+  }
+  function sun(x, y, r) {
+    var s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + SUN + '"/>', i, a;
+    for (i = 0; i < 8; i++) {
+      a = i * Math.PI / 4;
+      s += '<path d="M' + (x + Math.cos(a) * (r + 4)) + " " + (y + Math.sin(a) * (r + 4)) + "L" + (x + Math.cos(a) * (r + 9)) + " " +
+        (y + Math.sin(a) * (r + 9)) + '" stroke="' + SUN + '" stroke-width="3" stroke-linecap="round"/>';
+    }
+    return s;
+  }
+  function cloud(dy) {
+    return '<path transform="translate(0 ' + dy + ')" d="M18 44a10 10 0 0 1-1-20a14 14 0 0 1 27-3a11.5 11.5 0 0 1 3 23z" fill="' + CLOUD + '"/>';
+  }
+  var MOON = '<path d="M40 12a21 21 0 1 0 13 32a18 18 0 0 1-13-32z" fill="#dfe6c8"/>';
+  var ICONS = {
+    "clear": sun(32, 32, 12), "clear-night": MOON,
+    "partly": sun(42, 22, 9) + cloud(8), "partly-night": '<g transform="translate(24 -2) scale(.6)">' + MOON + "</g>" + cloud(8),
+    "cloud": cloud(4),
+    "fog": cloud(-6) + '<path d="M12 47h40M18 55h28" stroke="' + CLOUD + '" stroke-width="3" stroke-linecap="round"/>',
+    "rain": cloud(-6) + lines([22, 33, 44], 45, 56, 4, RAIN),
+    "snow": cloud(-6) + dots([[20, 47], [32, 47], [44, 47], [26, 56], [38, 56]]),
+    "ice": cloud(-6) + lines([22, 44], 45, 56, 4, RAIN) + dots([[32, 47], [30, 56]]),
+    "storm": cloud(-6) + '<path d="M35 39l-10 12h7l-3 10l11-13h-7z" fill="' + SUN + '"/>'
+  };
+  function icon(name) {
+    var box = document.createElement("div");
+    box.innerHTML = '<svg viewBox="0 0 64 64" fill="none" aria-hidden="true">' + (ICONS[name] || ICONS.cloud) + "</svg>";
+    return box.firstChild;
+  }
+  // Dates are split by hand: old browsers read "2026-12-27T13:00" as UTC.
+  function dayName(iso, today, full) {
+    if (iso === today) { return "Today"; }
+    var p = iso.split("-");
+    return new Date(+p[0], p[1] - 1, +p[2], 12).toLocaleDateString("en-US", { weekday: full ? "long" : "short" });
+  }
+  function hourName(iso, minutes) {
+    var h = +iso.substr(11, 2);
+    return (h % 12 || 12) + (minutes ? ":" + iso.substr(14, 2) : "") + (h < 12 ? " am" : " pm");
+  }
+  function deg(n) { return n === null ? "–" : n + "°"; }
+  function chance(n) { return el("div", n >= 20 ? "wet" : "dim", n === null ? "–" : n + "%"); }
+  function windy(n) { return "Wind " + n.wind + " mph" + (n.gusts >= n.wind + 10 ? ", gusts " + n.gusts : ""); }
+  function old(w) { return "Forecast is " + (w.age_minutes < 120 ? w.age_minutes + " min" : Math.round(w.age_minutes / 60) + " h") + " old"; }
+
+  function drawWeather(w) {
+    var box = clear($("weather")), now, what, days;
+    if (!w || w.problem) {
+      box.appendChild(el("div", "big warn", w ? "Weather: " + w.problem : "No answer from the weather service"));
+      closeForecast(); return;
+    }
+    now = el("div", "now"); what = el("div", "what"); days = el("div", "days");
+    now.appendChild(icon(w.now.icon));
+    now.appendChild(el("div", "temp", deg(w.now.temp)));
+    what.appendChild(el("div", "hum", w.now.text));
+    what.appendChild(el("div", "sub", "Feels like " + deg(w.now.feels)));
+    what.appendChild(el("div", "sub" + (w.stale ? " warn" : ""), w.stale ? old(w) : windy(w.now)));
+    now.appendChild(what); box.appendChild(now);
+    w.days.slice(0, 5).forEach(function (d) {
+      var c = el("div", "day"), t = el("div", "", d.high + "° ");
+      c.appendChild(el("div", "dim", dayName(d.date, w.today)));
+      c.appendChild(icon(d.icon));
+      t.appendChild(el("span", "dim", d.low + "°"));
+      c.appendChild(t);
+      days.appendChild(c);
+    });
+    box.appendChild(days);
+    if (forecastOpen) { drawForecast(w); }
+  }
+
+  var forecastOpen = false, forecastTimer = null;
+  function drawForecast(w) {
+    var d0 = w.days[0], hours = clear($("hours")), week = clear($("week"));
+    $("fnow").textContent = deg(w.now.temp) + " " + w.now.text;
+    $("fmore").textContent = "Feels like " + deg(w.now.feels) + ". " + windy(w.now) + ". " + w.now.hum + "% humidity." +
+      (d0 ? " Sunrise " + hourName(d0.sunrise, true) + ", sunset " + hourName(d0.sunset, true) + "." : "");
+    $("credit").textContent = "Percentages are the chance of rain or snow. Weather data by Open-Meteo.com. " + (w.age_minutes < 1 ? "Just updated." : "Updated " + w.age_minutes + " min ago.");
+    w.hours.forEach(function (h, i) {
+      var c = el("div", "day");
+      c.appendChild(el("div", "dim", i ? hourName(h.time) : "Now"));
+      c.appendChild(icon(h.icon));
+      c.appendChild(el("div", "", deg(h.temp)));
+      c.appendChild(chance(h.precip));
+      hours.appendChild(c);
+    });
+    w.days.forEach(function (d) {
+      var r = el("div", "week"), extra = d.snow >= 0.1 ? d.snow + " in snow" : "", hl = el("div", "hl", d.high + "° ");
+      r.appendChild(el("div", "d", dayName(d.date, w.today, true)));
+      r.appendChild(icon(d.icon));
+      r.appendChild(el("div", "t", d.text + (d.gusts >= 40 ? ", gusts " + d.gusts + " mph" : "")));
+      r.appendChild(el("div", "p " + (d.precip >= 20 ? "wet" : "dim"), (extra ? extra + ", " : "") + (d.precip === null ? "–" : d.precip + "%")));
+      hl.appendChild(el("span", "dim", d.low + "°"));
+      r.appendChild(hl); week.appendChild(r);
+    });
+  }
+  function stayOpen() { clearTimeout(forecastTimer); forecastTimer = setTimeout(closeForecast, 60000); }
+  function closeForecast() { forecastOpen = false; clearTimeout(forecastTimer); $("forecast").style.display = "none"; }
+  $("weather").onclick = function () {
+    if (!data || !data.weather || data.weather.problem) { return; }
+    forecastOpen = true; drawForecast(data.weather);
+    $("forecast").style.display = "flex"; $("forecast").scrollTop = 0; stayOpen();
+  };
+  $("forecast").onclick = stayOpen;
+  $("forecast").onscroll = stayOpen;
+  $("fclose").onclick = function (e) { e.stopPropagation(); closeForecast(); };
+
   function draw() {
     if (!data) { return; }
-    drawRooms(data.rooms); drawPlugs(data.plugs); drawInternet(data.internet); drawServices(data.services);
+    drawWeather(data.weather); drawRooms(data.rooms); drawPlugs(data.plugs); drawInternet(data.internet); drawServices(data.services);
   }
   function got(state) { data = state; lastOk = Date.now(); $("link").textContent = ""; draw(); }
 

@@ -901,9 +901,13 @@ The 15-minute totals fill in after the first quarter hour; the rest shows straig
 
 ## Wall tablet panel
 
-`http://<this PC's Tailscale IP>:8089` shows rooms, plugs, internet and service health on one page, sized for a wall tablet. It reads the `climate`, `plugs`, `starlink` and `gatus` containers and stores nothing itself.
+`http://<this PC's Tailscale IP>:8089` shows weather, rooms, plugs, internet and service health on one page, sized for a wall tablet. It reads the `weather`, `climate`, `plugs`, `starlink` and `gatus` containers and stores nothing itself.
 
-- **Start it:** `docker compose up -d panel`.
+- **Start it:** `docker compose up -d weather panel`.
+- **Weather:** the strip at the top shows conditions now and the next five days. Tap it for the next 12 hours and 7 days; it closes by itself after a minute.
+  - **Location:** set `WEATHER_LAT` and `WEATHER_LON` in `.env`, then run `docker compose up -d weather`. They're rounded to about 1 km and sent only to the forecast service.
+  - **Source:** weather data by [Open-Meteo.com](https://open-meteo.com/), free for non-commercial use, no account or key. It's fetched every 15 minutes. If the internet is down, the last forecast stays up and is marked as old after 3 hours.
+  - **Nothing showing?** Check `docker logs weather --tail 20`.
 - **Switching plugs:** no login needed. Turning a plug off takes a second tap. Only plugs marked `control` in `plugs\plugs.txt` get a button.
 - **Who can switch:** `PANEL_SWITCHING` in `docker-compose.yml` is `open` (anyone who can open the page), `key` (each device enters `PANEL_KEY` from `.env` once) or `off` (display only).
 - **Leaving out a Gatus check:** add its name to `PANEL_IGNORE` in `docker-compose.yml`.
@@ -949,7 +953,7 @@ Set each container's **auto-update** on its **Edit** page (bottom of the page). 
 
 | Tier | Containers | Setting |
 |---|---|---|
-| **Weekly, automatic** | dozzle, fusion, shiori, homepage, speedtest-tracker, beszel, beszel-agent, diun, mosquitto, log-digest, climate, starlink | Auto-update **on**, schedule **Sundays at 4:30 am** (after the 3:30 am backup) |
+| **Weekly, automatic** | dozzle, fusion, shiori, homepage, speedtest-tracker, beszel, beszel-agent, diun, mosquitto, log-digest, climate, weather, starlink | Auto-update **on**, schedule **Sundays at 4:30 am** (after the 3:30 am backup) |
 | **Notify only** | adguard, gatus, backrest, zeroclaw, socket-proxy, dockhand | Auto-update **off**. Diun tells you; update them yourself after a quick look at the release notes |
 | **Never** | plugs | Built on this PC (`docker compose up -d --build plugs` rebuilds it) |
 

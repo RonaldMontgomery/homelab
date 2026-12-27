@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""panel: a wall-tablet page for the homelab. Rooms, plugs, internet and service health.
+"""panel: a wall-tablet page for the homelab. Weather, rooms, plugs, internet and service health.
 
-It keeps no data of its own; it asks climate, plugs, starlink and Gatus.
+It keeps no data of its own; it asks weather, climate, plugs, starlink and Gatus.
 
   GET  /            the page (panel.html)
   GET  /api/state   everything the page shows, as JSON
@@ -35,6 +35,7 @@ SWITCHING = os.environ.get("PANEL_SWITCHING", "off").strip().lower()
 CLIMATE_URL = os.environ.get("CLIMATE_URL", "http://climate:8000").rstrip("/")
 PLUGS_URL = os.environ.get("PLUGS_URL", "http://plugs:8000").rstrip("/")
 STARLINK_URL = os.environ.get("STARLINK_URL", "http://starlink:8000").rstrip("/")
+WEATHER_URL = os.environ.get("WEATHER_URL", "http://weather:8000").rstrip("/")
 GATUS_URL = os.environ.get("GATUS_URL", "http://gatus:8080").rstrip("/")
 PLUGS_FILE = os.environ.get("PLUGS_FILE", "/plugs/plugs.txt")
 IGNORE = {x.strip().lower() for x in os.environ.get("PANEL_IGNORE", "").split(",") if x.strip()}
@@ -127,6 +128,10 @@ def internet():
     return get_json(STARLINK_URL + "/homepage")
 
 
+def weather():
+    return get_json(WEATHER_URL + "/weather")
+
+
 def services():
     up, down = 0, []
     for ep in get_json(GATUS_URL + "/api/v1/endpoints/statuses"):
@@ -144,7 +149,8 @@ def services():
 
 def collect():
     jobs = {k: pool.submit(f) for k, f in
-            (("rooms", rooms), ("plugs", plugs), ("internet", internet), ("services", services))}
+            (("rooms", rooms), ("plugs", plugs), ("internet", internet), ("services", services),
+             ("weather", weather))}
     out = {"needs_key": SWITCHING == "key"}
     for name, job in jobs.items():
         try:

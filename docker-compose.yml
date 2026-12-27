@@ -333,8 +333,24 @@ services:
       - ./starlink:/collector:ro
       - ./data/starlink:/data
 
+  # weather: fetches the local forecast from Open-Meteo (free, no account) for the
+  # wall panel. The location comes from .env, so it stays out of Git.
+  weather:
+    image: python:3.12-alpine
+    container_name: weather
+    restart: unless-stopped
+    command: ["python", "-u", "-I", "/app/weather.py"]
+    environment:
+      TZ: ${TZ}
+      WEATHER_LAT: ${WEATHER_LAT:-}
+      WEATHER_LON: ${WEATHER_LON:-}
+      REFRESH_MINUTES: 15     # how often to fetch a new forecast
+      STALE_MINUTES: 180      # call the forecast old (and alert) after this long without a new one
+    volumes:
+      - ./weather:/app:ro
+
   # --- Wall tablet -----------------------------------------------------------
-  # panel: one page for a wall tablet: rooms, plugs, internet, service health.
+  # panel: one page for a wall tablet: weather, rooms, plugs, internet, service health.
   # No login: anyone on the home network or tailnet can look and switch plugs.
   # It can only switch plugs marked "control" in ./plugs/plugs.txt.
   panel:

@@ -128,6 +128,15 @@ endpoints:
       - type: telegram
         description: "A smart plug stopped answering (unplugged, or its IP changed)"
 
+  - name: Weather forecast
+    url: "http://weather:8000/fresh"   # fails if there's been no new forecast for 3 hours
+    interval: 5m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: telegram
+        description: "No new weather forecast for 3 hours (or no location in .env)"
+
   - name: Wall panel
     url: "http://panel:8000/health"
     interval: 5m
