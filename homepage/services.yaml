@@ -130,6 +130,10 @@
           mappings:
             - field: office
               label: Office
+            - field: kiosk
+              label: Kiosk
+            - field: entertainmentcenter
+              label: Entertainment
 
 - Climate history:
     - Room climate (last 24 h):
