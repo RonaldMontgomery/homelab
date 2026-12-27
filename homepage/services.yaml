@@ -135,6 +135,31 @@
             - field: entertainmentcenter
               label: Entertainment
 
+- Weather:
+    - Forecast:
+        icon: mdi-weather-partly-cloudy
+        description: Open-Meteo, via the weather service
+        server: my-docker
+        container: weather
+        widget:
+          type: customapi
+          url: http://weather:8000/weather
+          refreshInterval: 900000
+          mappings:
+            - field: now.temp
+              label: Now
+              format: number
+              suffix: "°F"
+            - field: now.text
+              label: Conditions
+            - field: days.0.high
+              label: High
+              format: number
+              suffix: "°F"
+            - field: days.0.low
+              label: Low
+              format: number
+              suffix: "°F"
 - Climate history:
     - Room climate (last 24 h):
         icon: mdi-chart-line
