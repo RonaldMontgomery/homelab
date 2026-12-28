@@ -394,6 +394,25 @@ services:
       - dockhand
     labels:
       diun.enable: "true"             # Diun tells you about Dockhand's own updates; update it by hand
+# --- Heartbeat.io -----------------------------------------------------------------------------------------
+  heartbeat:
+    image: curlimages/curl:latest
+    container_name: heartbeat
+    restart: unless-stopped
+    init: true
+    environment:
+      HEARTBEAT_URL: ${HEARTBEAT_URL}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          if curl -fsS -m 10 -o /dev/null http://gatus:8080/health; then
+            curl -fsS -m 10 --retry 3 -o /dev/null "$$HEARTBEAT_URL" || echo "heartbeat ping failed"
+          else
+            echo "gatus not answering, ping withheld"
+          fi
+          sleep 300
+        done
 
 networks:
   dockhand: {}       # Dockhand + Gatus only
