@@ -399,7 +399,9 @@ services:
       - dockhand
     labels:
       diun.enable: "true"             # Diun tells you about Dockhand's own updates; update it by hand
-# --- Heartbeat.io -----------------------------------------------------------------------------------------
+  # --- Outside heartbeat ----------------------------------------------------
+  # heartbeat: pings Healthchecks.io every 5 min while Gatus is healthy. If the PC,
+  # power or internet goes down, the pings stop and Healthchecks.io alerts you.
   heartbeat:
     image: curlimages/curl:latest
     container_name: heartbeat

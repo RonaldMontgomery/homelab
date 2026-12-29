@@ -1,6 +1,6 @@
 # Homelab
 
-A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking, monitoring, uptime alerts, an RSS reader, a bookmark archive and an AI assistant on Telegram, a start page, internet speed history and automatic backups. Based on [What I run on my $10 USD OpenStick homelab](https://blog.bosscher.ch/posts/openstick/), adapted for Windows and Tailscale.
+A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking, monitoring, uptime alerts (with an outside check that notices when the whole PC or the internet is down), an RSS reader, a bookmark archive, an AI assistant on Telegram, room sensors, smart plugs, Starlink monitoring, a start page, a wall tablet panel, internet speed history and automatic local and off-site backups. Based on [What I run on my $10 USD OpenStick homelab](https://blog.bosscher.ch/posts/openstick/), adapted for Windows and Tailscale.
 
 **Highlights**
 - **A Telegram assistant, built on Zeroclaw and a low-cost OpenCode Go plan.**
@@ -10,13 +10,15 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
   - It's locked down: it can only reach one small read-only service (log-digest), never the Docker socket or a shell.
 - **Log monitoring without the noise.** A nightly digest of real errors across all containers, with private data masked, NEW and RECURRING labels, and read-only "what happened?" diagnosis.
 - **Room climate.** Govee Bluetooth hygrometers, read through an ESP32 running OpenMQTTGateway, give you:
-  - alerts for humidity and temperature limits
+  - alerts for humidity and temperature limits, set per room
   - a year of history
   - a chart page and a Homepage card
 - **Smart plugs, cloud-free.** Tuya plugs are read and switched locally with TinyTuya.
 - **Starlink, explained.** The dish's own records of each outage and its cause (obstruction, no satellite, other). Log errors that happened during an outage are labelled, so a burst of DNS timeouts reads as "Starlink was obstructed", not a mystery.
 - **Safe automatic updates.** Dockhand updates low-risk apps weekly, scans every new image for known vulnerabilities before switching, and holds back brand-new releases for 3 days.
-- **Uptime alerts and backups.** Gatus alerts go to Telegram, and Backrest takes nightly restic backups to a second drive.
+- **Uptime alerts, even when everything is down.** Gatus alerts go to Telegram. An outside heartbeat (Healthchecks.io) alerts you when the PC, the power or the internet goes down, which nothing on the PC itself can report.
+- **A wall tablet panel.** Weather, rooms, plugs, internet and service health on one touch page, with on/off buttons for the plugs you allow.
+- **Backups, local and off-site.** Backrest takes nightly encrypted restic backups to a second drive and to Backblaze B2.
 - **Nothing exposed to the internet.** Remote access is through Tailscale only, and every secret lives in `.env` or `data\`, which are never committed.
 
 ## Contents
@@ -34,6 +36,9 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 - [Room sensors (Govee + ESP32)](#room-sensors-govee--esp32)
 - [Smart plugs](#smart-plugs)
 - [Starlink monitoring](#starlink-monitoring)
+- [Wall tablet panel](#wall-tablet-panel)
+- [Outside heartbeat (down detection)](#outside-heartbeat-down-detection)
+- [Watching a second computer (optional)](#watching-a-second-computer-optional)
 - [Automatic updates (Dockhand)](#automatic-updates-dockhand)
 - [Day-to-day use](#day-to-day-use)
 - [Saving changes to GitHub](#saving-changes-to-github)
@@ -62,11 +67,14 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **climate** | Turns Govee sensor readings into history, charts, summaries and Telegram alerts | `localhost:8087` (charts) |
 | **plugs** | Reads Tuya smart plugs on your home network (no cloud) and switches the ones you allow | no page (`http://plugs:8000` inside Docker) |
 | **starlink** | Logs the Starlink dish's own view: outages and why, latency, data used | no page (`http://starlink:8000` inside Docker) |
+| **weather** | Fetches the local forecast from Open-Meteo (free, no key) for the panel and Homepage | no page (`http://weather:8000` inside Docker) |
+| **panel** | One touch page for a wall tablet: weather, rooms, plugs, internet, service health | `<Tailscale IP>:8089` |
+| **heartbeat** | Pings Healthchecks.io every 5 minutes while Gatus is healthy, so you hear about it when the whole PC or the internet goes down | no page |
 | **Dockhand** | Updates containers on a schedule, scanning each new image for known vulnerabilities before switching | `localhost:8088` (this PC only) |
 | **socket-proxy** | Read-only gateway to Docker that lets log-digest read logs and Homepage read container status, and nothing else | no page |
 | **Homepage** | Start page with a tile for every app, live stats and running/stopped status | `localhost:8084` |
 | **Speedtest Tracker** | Tests your internet speed every 4 hours and graphs the history | `localhost:8085` |
-| **Backrest** | Nightly encrypted backups of `data` and `.env` to another drive or the cloud | `localhost:9898` |
+| **Backrest** | Nightly encrypted backups of `data` and `.env` to another drive and to Backblaze B2 | `localhost:9898` |
 
 Gatus also watches **Jellyfin**, which runs on Windows itself, not in Docker.
 
@@ -83,6 +91,7 @@ C:\repos\homelab\
 ├── zeroclaw-log-digest.json # lets Zeroclaw reach log-digest (applied once)
 ├── log-digest\
 │   ├── log_digest.py    # the log filter script
+│   ├── test_log_digest.py # tests (run: python -I log-digest\test_log_digest.py)
 │   └── ignore.txt       # log lines to leave out of the digest
 ├── gatus\
 │   └── config.yaml      # Gatus checks and alert settings
@@ -90,11 +99,20 @@ C:\repos\homelab\
 ├── mosquitto\            # MQTT broker settings
 ├── climate\
 │   ├── climate.py       # room-sensor collector
-│   └── sensors.txt      # which sensor is which room
+│   ├── chart.html       # the chart page
+│   ├── sensors.txt      # which sensor is which room
+│   └── limits.txt       # per-room alert limits
 ├── plugs\
 │   ├── plugs.py         # smart plug collector
 │   ├── Dockerfile       # adds TinyTuya to Python
 │   └── plugs.txt        # which plugs to read, their IPs, which may be switched
+├── starlink\
+│   └── starlink.py      # Starlink dish collector (read-only)
+├── weather\
+│   └── weather.py       # forecast fetcher (Open-Meteo)
+├── panel\
+│   ├── panel.py         # wall tablet panel server
+│   └── panel.html       # the panel page
 ├── data\                # created automatically; all app data (NOT committed)
 └── backups\             # only used if BACKUP_DIR is blank (NOT committed)
 ```
@@ -162,6 +180,10 @@ Fill in what you have. Lines can stay blank until you reach the step that needs 
 | `SHIORI_BOT_USER`, `SHIORI_BOT_PASSWORD` | Shiori login that log-digest uses to save the AI assistant's links. The account must be an **owner** | Create it in Shiori → **Settings → Accounts** |
 | `HOMEPAGE_SPEEDTEST_KEY` | Speed results on the start page, and the bot's speed answers and Sunday report | Speedtest Tracker → your profile → **API Tokens**, with **read** access to results |
 | `SPEEDTEST_APP_KEY` | Speedtest Tracker's encryption key. **Never change it after first start** | See [Speedtest Tracker](#speedtest-tracker) |
+| `WEATHER_LAT`, `WEATHER_LON` | Your location for the forecast (two decimals is enough) | Google Maps: right-click your home, click the numbers |
+| `PANEL_KEY` | Only if the panel's `PANEL_SWITCHING` is `key` | Choose your own, 6+ letters and digits |
+| `HEARTBEAT_URL` | Outside down detection. **Secret:** anyone with it can fake a healthy ping | Healthchecks.io ([Outside heartbeat](#outside-heartbeat-down-detection)) |
+| `BESZEL_USER`, `BESZEL_PASSWORD`, `LAPTOP_NAME` | Optional: the second computer's health report | A separate read-only Beszel account ([Watching a second computer](#watching-a-second-computer-optional)) |
 
 Use no quotes and no spaces around `=`.
 
@@ -394,8 +416,9 @@ Otherwise Tailscale makes the PC sign in again every few months, and it quietly 
 A Telegram bot that uses your **OpenCode Go** plan (model `kimi-k3`). It:
 
 - **Saves links:** send it a link on its own and it saves and archives it in Shiori.
-- **Sends a morning summary** at 7:00 am Mountain time, using Gatus and the log digest.
-- **Answers questions,** including searching and reading public web pages.
+- **Sends a morning summary** at 7:00 am Mountain time, and a **Sunday report** on the week.
+- **Answers questions** about services and their history, logs, internet speed, room climate, smart plugs, Starlink and a second computer, and can search and read public web pages.
+- **Switches smart plugs,** but only the ones marked `control` in `plugs\plugs.txt`.
 
 It uses its **own** Telegram bot, separate from the alerts bot.
 
@@ -638,7 +661,7 @@ Zeroclaw changes quickly, and updates can change its config format. When Diun re
 
 Open **`localhost:8084`** on this PC, or **`http://<your Tailscale IP>:8084`** on your phone with Tailscale on. Add it to your phone's home screen for an app-like icon.
 
-Each tile links to an app and shows whether its container is running. Some also show live stats: AdGuard's blocked queries, Jellyfin's libraries and what's playing, Gatus's status, and the latest speed test.
+Each tile links to an app and shows whether its container is running. Some also show live stats: AdGuard's blocked queries, Jellyfin's libraries and what's playing, Gatus's status, the latest speed test, each room's temperature and humidity, each smart plug's on/off state, Starlink, and the weather (now, conditions, today's high and low). The room climate chart sits in its own wide card.
 
 **Setup**
 1. In `.env`, set `HOMEPAGE_HOST` to this PC's Tailscale IP (`tailscale ip -4`).
@@ -646,6 +669,8 @@ Each tile links to an app and shows whether its container is running. Some also 
 3. Run `docker compose up -d homepage`.
 
 **Changing tiles:** edit the files in `homepage\` (`services.yaml` for tiles, `widgets.yaml` for the top bar, `bookmarks.yaml` for links). Homepage picks up changes on the next page refresh.
+- **Group order** comes from the `layout:` list in `settings.yaml`. A new group that isn't listed there ends up at the bottom.
+- **Plug and room tiles** list one line per plug or room. When you add a plug or sensor, add a `mappings` entry with its name in lower case (spaces as `_`).
 
 **"Host validation failed":** you opened Homepage from an address it doesn't know.
 - The allowed addresses are set by `HOMEPAGE_ALLOWED_HOSTS` in `docker-compose.yml`.
@@ -831,13 +856,15 @@ Repeat steps 5–6 whenever you add or re-pair a plug.
 
 ### 3. List the plugs
 
+Plugs sold under other names can be Tuya inside (an iHome WW117 is, for example). If it pairs in Smart Life, it works here.
+
 Edit `plugs\plugs.txt`, one line per plug. The name must match Smart Life.
 ```
 Office = 192.168.1.172
 Heater = 192.168.1.180, control
 ```
 - The IP address comes from `py -m tinytuya scan`, or the Starlink app (**Network**).
-- `control` lets the assistant switch that plug. **Never add `control` to a plug powering this PC, the router or the ESP32.**
+- `control` lets the assistant and the wall panel switch that plug. Without it, the plug is read-only: you see whether it's on, but there's no button. **Never add `control` to a plug powering this PC, the router or the ESP32.**
 - Changes take effect within a minute.
 - For Homepage, add a `mappings` entry under **Smart plugs** in `homepage\services.yaml`. The `field` is the name in lower case, with spaces as `_`.
 
@@ -915,6 +942,39 @@ The 15-minute totals fill in after the first quarter hour; the rest shows straig
 
 ---
 
+## Outside heartbeat (down detection)
+
+Gatus runs on this PC, so it can't tell you when **the PC itself**, the power or the internet goes down. The `heartbeat` container covers that from the outside:
+- Every 5 minutes it checks that Gatus is answering, then pings a free [Healthchecks.io](https://healthchecks.io) check.
+- If the pings stop, Healthchecks.io alerts you (Telegram, email or its phone app), and again when they come back.
+- It only pings while Gatus is healthy, so a stuck Gatus counts as down too.
+
+**Setup**
+1. Create a free account at Healthchecks.io and add a check called `Homelab`.
+2. Set **Period** to 5 minutes and **Grace** to 15 minutes, so a short Windows Update restart or Starlink drop doesn't alert you.
+3. Under **Integrations**, add Telegram (or email) and turn it on for this check.
+4. Copy the check's **ping URL** into `.env` as `HEARTBEAT_URL`. Treat it like a password: anyone who has it can make a dead homelab look healthy.
+5. Run `docker compose up -d heartbeat`.
+
+**Test it:** run `docker stop heartbeat`. After about 20 minutes you should get a "down" alert. Run `docker start heartbeat`, and an "up" message follows within 5 minutes.
+
+**Logs:** `docker logs heartbeat --tail 5` is silent while all is well. `gatus not answering, ping withheld` means Gatus is down; `heartbeat ping failed` means the internet is.
+
+---
+
+## Watching a second computer (optional)
+
+Another computer, such as a spare laptop, can show up in Beszel, Gatus and the assistant's answers.
+- **Beszel:** install the Beszel agent on it (**Add system → Binary** in Beszel), using its **Tailscale** IP so it works wherever it is.
+- **Gatus:** a TCP check on the agent's port, e.g. `tcp://<its Tailscale IP>:45876`. Leave out the `alerts:` lines if the computer is only switched on now and then, and add its name to `PANEL_IGNORE` so the panel doesn't show it as down.
+- **Health report:** log-digest's `/laptop` gives the assistant a short summary: uptime, CPU, memory, disk, temperature and battery, with a warning above 85 % disk or 85 °C. When the computer is off it says "off (last seen …)", which is normal.
+  1. In Beszel (`localhost:8090/_/`, the admin pages), create a **separate** user with the `readonly` role and mark it verified.
+  2. In the `systems` collection, add that user to the computer's `users` field, so it can see only that computer.
+  3. Put its login in `.env` as `BESZEL_USER` and `BESZEL_PASSWORD` (avoid `$` and `#`), and the computer's name in Beszel as `LAPTOP_NAME`, exactly as written there.
+  4. Run `docker compose up -d log-digest`, then ask the assistant "How is the laptop?".
+
+---
+
 ## Automatic updates (Dockhand)
 
 [Dockhand](https://dockhand.pro) keeps containers up to date on a schedule.
@@ -954,7 +1014,7 @@ Set each container's **auto-update** on its **Edit** page (bottom of the page). 
 
 | Tier | Containers | Setting |
 |---|---|---|
-| **Weekly, automatic** | dozzle, fusion, shiori, homepage, speedtest-tracker, beszel, beszel-agent, diun, mosquitto, log-digest, climate, weather, starlink | Auto-update **on**, schedule **Sundays at 4:30 am** (after the 3:30 am backup) |
+| **Weekly, automatic** | dozzle, fusion, shiori, homepage, speedtest-tracker, beszel, beszel-agent, diun, mosquitto, log-digest, climate, weather, starlink, panel, heartbeat | Auto-update **on**, schedule **Sundays at 4:30 am** (after the nightly backup) |
 | **Notify only** | adguard, gatus, backrest, zeroclaw, socket-proxy, dockhand | Auto-update **off**. Diun tells you; update them yourself after a quick look at the release notes |
 | **Never** | plugs | Built on this PC (`docker compose up -d --build plugs` rebuilds it) |
 
@@ -1100,7 +1160,7 @@ GitHub only holds the **setup**. Your **data** lives in `C:\repos\homelab\data`,
 - Diun's record of current versions
 - Zeroclaw's settings, memory, schedule, instructions and its `.secret_key`
 - log-digest's record of which errors it has already seen
-- 30 days of room-sensor history (`data\climate`)
+- a year of room-sensor history (`data\climate`), plug on/off history (`data\plugs`) and Starlink outage history (`data\starlink`)
 - Speedtest history and Backrest's own settings
 
 ### Automatic backups with Backrest
@@ -1315,6 +1375,7 @@ Open Dozzle (`localhost:8080`) and read the logs of the app that's misbehaving.
 - `socket-proxy` holds the Docker socket but allows **read-only** container and log access, and it sits on an internal network that only `log-digest` can reach.
 - Port **1883** (MQTT) is open to your home network for the ESP32. It requires the `MQTT_USER` / `MQTT_PASSWORD` login, and the firewall rule limits it to your local subnet.
 - Remote access is through **Tailscale only**. Nothing is exposed to the internet.
+- The outside heartbeat only makes **outgoing** pings to Healthchecks.io. Its `HEARTBEAT_URL` lives in `.env`; anyone who has it could make a dead homelab look healthy, so don't share it.
 - The climate chart page (**8087**) has **no login** either. It only shows temperature and humidity.
 - The wall panel (**8089**) can be viewed without a login. Anyone who can open it can also switch plugs marked `control`, unless you change `PANEL_SWITCHING` in `docker-compose.yml`.
 - **The Telegram assistant** answers only Telegram accounts paired with `/bind`. To check, have someone else message it: it shouldn't answer them. Keep **Allow Groups** off in @BotFather unless you're using a group chat. Anyone with the bot token controls the bot, so if it leaks, use **@BotFather → /revoke**.
