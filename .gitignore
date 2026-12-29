@@ -24,3 +24,5 @@ devices.json
 tinytuya.json
 tuya-raw.json
 snapshot.json
+
+__pycache__/

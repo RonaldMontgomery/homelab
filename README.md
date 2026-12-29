@@ -57,7 +57,7 @@ A small self-hosted stack running in Docker Desktop on a Windows PC: ad blocking
 | **Shiori** | Bookmark manager that saves a copy of each page | `localhost:8083` |
 | **Diun** | Sends a Telegram message when a container has an update | no page |
 | **Zeroclaw** | AI assistant on Telegram: saves links to Shiori, sends a 7 am homelab summary, answers questions | Telegram (dashboard at `localhost:42617`) |
-| **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data; also gives the bot read-only troubleshooting reports | no page (`/digest`, `/status`, `/history`, `/diagnose`, `/containers`, `/logs`, `/speed`, `/weekly` and `/save` at `http://log-digest:8000` inside Docker) |
+| **log-digest** | Turns Gatus status, speed tests and container logs into short summaries for the AI, so it never downloads raw data; also gives the bot read-only troubleshooting reports and a laptop health summary | no page (`/laptop`, `/digest`, `/status`, `/history`, `/diagnose`, `/containers`, `/logs`, `/speed`, `/weekly` and `/save` at `http://log-digest:8000` inside Docker) |
 | **Mosquitto** | Message broker the ESP32 sends room-sensor readings to (login required) | no page (port 1883 on your home network) |
 | **climate** | Turns Govee sensor readings into history, charts, summaries and Telegram alerts | `localhost:8087` (charts) |
 | **plugs** | Reads Tuya smart plugs on your home network (no cloud) and switches the ones you allow | no page (`http://plugs:8000` inside Docker) |
@@ -522,6 +522,7 @@ This works because `AGENTS.md` has these nine sections. The **Homelab status** s
   (container or everyday name: homepage, mqtt, dns, plugs, jellyfin...). Lead with its
   LIKELY EXPLANATION in 1-3 lines, times in Mountain time.
 - "Is everything running?" or "Did anything restart?": GET http://log-digest:8000/containers
+- "How is the laptop?": GET http://log-digest:8000/laptop for a short health summary (needs BESZEL_USER/BESZEL_PASSWORD in .env)
 - A container's log: GET http://log-digest:8000/logs?service=<name>&lines=40
   (&errors=1 for only warnings/errors, &hours=6 for a shorter window). Quote at most a few lines.
 - You can look but not fix. If something needs action, give the owner the exact command to run

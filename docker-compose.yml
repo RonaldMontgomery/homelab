@@ -158,12 +158,17 @@ services:
     restart: unless-stopped
     command: ["python", "-u", "-I", "/app/log_digest.py"]
     environment:
+      TZ: ${TZ}   # used for the "last seen" time in the laptop report
       DOCKER_URL: http://socket-proxy:2375
       WINDOW_HOURS: 24
       MAX_CHARS: 6000
       SPEEDTEST_API_TOKEN: ${HOMEPAGE_SPEEDTEST_KEY}   # same read-only token Homepage uses
       SHIORI_BOT_USER: ${SHIORI_BOT_USER}             # Shiori login used to save the bot's links
       SHIORI_BOT_PASSWORD: ${SHIORI_BOT_PASSWORD}
+      BESZEL_URL: ${BESZEL_URL:-http://beszel:8090}   # hub, for the laptop health report (/laptop)
+      BESZEL_USER: ${BESZEL_USER}
+      BESZEL_PASSWORD: ${BESZEL_PASSWORD}
+      LAPTOP_NAME: ${LAPTOP_NAME:-lab-laptop}
     volumes:
       - ./log-digest:/app:ro
       - ./data/log-digest:/data

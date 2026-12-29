@@ -48,6 +48,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DOCKER_URL = os.environ.get("DOCKER_URL", "http://socket-proxy:2375").rstrip("/")
@@ -63,6 +64,11 @@ SHIORI_URL = os.environ.get("SHIORI_URL", "http://shiori:8080").rstrip("/")
 CLIMATE_URL = os.environ.get("CLIMATE_URL", "http://climate:8000").rstrip("/")
 PLUGS_URL = os.environ.get("PLUGS_URL", "http://plugs:8000").rstrip("/")
 STARLINK_URL = os.environ.get("STARLINK_URL", "http://starlink:8000").rstrip("/")
+BESZEL_URL = os.environ.get("BESZEL_URL", "http://beszel:8090").rstrip("/")
+BESZEL_USER = os.environ.get("BESZEL_USER", "").strip()
+BESZEL_PASSWORD = os.environ.get("BESZEL_PASSWORD", "")
+LAPTOP_NAME = os.environ.get("LAPTOP_NAME", "lab-laptop")
+LAB_TZ = os.environ.get("TZ", "America/Denver")  # zone for "last seen" times
 OUTAGE_MARGIN = 90  # seconds either side of a Starlink outage that still count as "during"
 SHIORI_USER = os.environ.get("SHIORI_BOT_USER", "").strip()
 SHIORI_PASSWORD = os.environ.get("SHIORI_BOT_PASSWORD", "")
@@ -963,6 +969,178 @@ def diagnose_report(service):
     return _cap(lines, lines[0])
 
 
+# ------------------------------------------------------------------ laptop health (read-only)
+# Reads the lab laptop's stats from the Beszel hub. Only the login is a POST;
+# everything else is read-only GET. Every request has a 5-second timeout.
+
+BESZEL_TIMEOUT = 5  # seconds
+BATTERY_STATES = {1: "empty", 2: "full", 3: "charging", 4: "discharging", 5: "idle"}
+LAPTOP_DISK_WARN_PCT = 85.0
+LAPTOP_TEMP_WARN_C = 85.0
+LAPTOP_STATS_SAMPLES = 15  # stats records kept (1-minute samples), for averages and peaks
+
+_beszel_token = {"value": None, "at": 0.0}
+_beszel_lock = threading.Lock()
+
+
+def _beszel_login(force=False):
+    """Login to the Beszel hub (the only POST) and cache the token for an hour."""
+    with _beszel_lock:
+        if not force and _beszel_token["value"] and time.time() - _beszel_token["at"] < 3600:
+            return _beszel_token["value"]
+        if not BESZEL_USER or not BESZEL_PASSWORD:
+            raise RuntimeError("no Beszel login configured (set BESZEL_USER and BESZEL_PASSWORD in .env)")
+        req = urllib.request.Request(
+            BESZEL_URL + "/api/collections/users/auth-with-password",
+            data=json.dumps({"identity": BESZEL_USER, "password": BESZEL_PASSWORD}).encode(),
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=BESZEL_TIMEOUT) as resp:
+            token = (json.loads(resp.read()) or {}).get("token")
+        if not token:
+            raise RuntimeError("login response had no token")
+        _beszel_token.update(value=token, at=time.time())
+        return token
+
+
+def _beszel_get(path, token):
+    req = urllib.request.Request(BESZEL_URL + path, headers={"Accept": "application/json", "Authorization": token})
+    with urllib.request.urlopen(req, timeout=BESZEL_TIMEOUT) as resp:
+        return json.loads(resp.read())
+
+
+def _lab_local(ts):
+    """A datetime in the lab's time zone (TZ env, default America/Denver)."""
+    try:
+        return datetime.fromtimestamp(ts, ZoneInfo(LAB_TZ))
+    except Exception:  # unknown zone name or missing tz data
+        return datetime.fromtimestamp(ts, timezone.utc)
+
+
+def _beszel_time(text):
+    """Beszel's '2026-12-28 19:53:40.123Z' as a unix time, or None."""
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def laptop_report():
+    """A short plain-text health summary of the lab laptop, read from Beszel.
+
+    Never raises and never includes the password, token or any address.
+    """
+    prefix = "Lab laptop"
+    try:
+        path = "/api/collections/systems/records?filter=" + urllib.parse.quote(f"(name='{LAPTOP_NAME}')", safe="")
+        token = _beszel_login()
+        try:
+            hits = _beszel_get(path, token).get("items") or []
+        except urllib.error.HTTPError as exc:
+            if exc.code != 401:
+                raise
+            hits = []
+        if not hits:  # an expired login gives a 401 or an empty list, so log in again once
+            token = _beszel_login(force=True)
+            hits = _beszel_get(path, token).get("items") or []
+        if not hits:
+            return (f"{prefix}: no system named '{LAPTOP_NAME}' in Beszel, "
+                    "or the Beszel account has no access to it.")
+        system = hits[0]
+        info = system.get("info") or {}
+        if system.get("status") != "up":
+            # older hubs have no "ls"; "updated" is when the hub marked the laptop down
+            last = info.get("ls") or _beszel_time(system.get("updated"))
+            when = f"{_lab_local(last):%Y-%m-%d %H:%M %Z}" if last else "unknown"
+            return f"{prefix}: off (last seen {when})"
+
+        stats_records = _beszel_get(
+            f"/api/collections/system_stats/records?filter={urllib.parse.quote(f"(system='{system['id']}' && type='1m')", safe='')}"
+            f"&sort=-created&perPage={LAPTOP_STATS_SAMPLES}",
+            token,
+        ).get("items") or []
+        samples = [r.get("stats") or {} for r in stats_records]
+        latest = samples[0] if samples else {}
+
+        # fallbacks so percent-only agents still produce a report
+        cpu_now = latest.get("cpu", info.get("cpu"))
+        cpu_avg = _laptop_avg([s.get("cpu") for s in samples if isinstance(s.get("cpu"), (int, float))], cpu_now)
+        mem_pct = latest.get("mp", info.get("mp"))
+        disk_pct = latest.get("dp", info.get("dp"))
+        temps = [max(s["t"].values()) for s in samples if isinstance(s.get("t"), dict) and s["t"]]
+        temp = temps[0] if temps else None
+        peak_temp = max(temps) if len(temps) > 1 else None
+        battery = latest.get("bat") or info.get("bat")
+
+        lines = [f"{prefix}: WARNING" if _laptop_bad(disk_pct, temp) else f"{prefix}: OK"]
+        up = info.get("u")
+        if up:
+            lines.append(f"Online, up {_laptop_uptime(up)}")
+        if cpu_avg is not None:
+            mem_txt = _laptop_mem(latest)
+            lines.append(f"CPU {cpu_avg:.0f}% average" + (f", memory {mem_txt}" if mem_txt else ""))
+        elif mem_pct is not None:
+            lines.append(f"Memory {mem_pct:.0f}%")
+        if disk_pct is not None:
+            lines.append(f"Disk {disk_pct:.0f}% full")
+        if temp is not None:
+            lines.append(f"Temperature {temp:.0f} C" + (f", peak {peak_temp:.0f} C" if peak_temp is not None else ""))
+        bat_line = _laptop_battery(battery)
+        if bat_line:
+            lines.append("Battery " + bat_line)
+        return "\n".join(lines)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 401, 403) and "auth-with-password" in (exc.url or ""):
+            return f"{prefix}: Beszel rejected the login (check BESZEL_USER / BESZEL_PASSWORD in .env)."
+        return f"{prefix}: Beszel hub returned HTTP {exc.code}."
+    except Exception as exc:
+        return f"{prefix}: Beszel hub not reachable ({exc})."
+
+
+def _laptop_bad(disk_pct, temp):
+    return (disk_pct is not None and disk_pct > LAPTOP_DISK_WARN_PCT) or (
+        temp is not None and temp > LAPTOP_TEMP_WARN_C
+    )
+
+
+def _laptop_avg(values, fallback):
+    return sum(values) / len(values) if values else fallback
+
+
+def _laptop_uptime(seconds):
+    if seconds >= 86400:
+        days = seconds / 86400
+        return f"{days:.1f} days" if days < 30 else f"{days / 30:.1f} months"
+    return f"{seconds / 3600:.1f} h"
+
+
+def _laptop_mem(stats):
+    total = used = None
+    mem = stats.get("mem")
+    if isinstance(mem, (list, tuple)) and len(mem) >= 2 and mem[0]:
+        total, used = mem[0] / 2**30, mem[1] / 2**30
+    elif isinstance(stats.get("m"), (int, float)) and stats.get("m", 0) > 0:
+        total, used = stats["m"], stats.get("mu", 0)
+    if not total:
+        return None
+    return f"{used:.1f} of {total:.1f} GB"
+
+
+def _laptop_battery(battery):
+    try:
+        pct, state = int(battery[0]), int(battery[1])
+    except (TypeError, IndexError, ValueError):
+        return None
+    if not 0 < pct <= 100:
+        return None
+    out = f"{pct}%"
+    label = BATTERY_STATES.get(state)
+    if label and label not in ("empty", "full"):
+        out += f", {label}"
+    return out
+
+
 def load_state():
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
@@ -1203,6 +1381,11 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 hours = 24
             return self._send(200, "\n".join(plugs_lines(hours) or ["PLUGS: no plugs collector installed."]))
+        if url.path == "/laptop":
+            try:
+                return self._send(200, laptop_report())
+            except Exception as exc:  # report, don't crash the server
+                return self._send(502, f"Could not build the laptop report ({exc}).")
         if url.path == "/weekly":
             try:
                 parts = ["WEEKLY REPORT (last 7 days)", ""]
